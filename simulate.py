@@ -7,7 +7,8 @@ from omegaconf import DictConfig
 import os
 
 set_device('cpp_standalone', build_on_run=False) # Brian2 generates the simulation as C++; Network_main.build() compiles it once
-prefs.devices.cpp_standalone.extra_make_args_unix = ['-j8'] # Default '-j' starts one compiler per file (~1200 here) at once and exhausts RAM
+# Default '-j' starts one compiler per file (~1200 here) at once and exhausts RAM; under Slurm, use the job's cores
+prefs.devices.cpp_standalone.extra_make_args_unix = [f"-j{os.environ.get('SLURM_CPUS_PER_TASK', 8)}"]
 defaultclock.dt = 0.1*ms # Time resolution of the simulation
 seed(net_dict['Seed']) # Brian2's seed also seeds the generated C++ code; np.random.seed alone does not
 @hydra.main(version_base=None, config_path='config', config_name='config.yaml')

@@ -8,8 +8,12 @@ Data
 *.txt
 
 standalone_build
+standalone_build_sweep
 
 # Claude Code context (local only)
 CLAUDE.md
 .claude/
 .DS_Store
+
+# Slurm logs of snellius/*.sbatch
+csn_*.out

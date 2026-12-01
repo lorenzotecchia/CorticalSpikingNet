@@ -50,7 +50,24 @@ States (`spont`, `FF`, `FB`, `FF_FB`) are defined in `input_states` in `network_
 ```
 python3 perturbation_matrix.py experiment_type=matrices
 ```
-For every state in `sweep.states` it perturbs each population in turn and saves, per state, the % change of every population's rate (window after the perturbation vs the same window before). The network is compiled once and the runs reuse it, `sweep.workers` at a time.
+For every state in `sweep.states` it perturbs each population in turn and saves, per state, the % change of every population's rate (last `sweep.window` before the perturbation vs the last `sweep.window` of the run). The network is compiled once and the runs reuse it, `sweep.workers` at a time.
+
+Amplitude sweeps need no recompiling. `sweep.amps` replaces the state input amplitude (of `sweep.amp_pops`, default all of the state's populations), and `sweep.pert_amps` replaces the 30 pA perturbation. Matrices are then named `<state>_amp<pA>_pert<pA>`, and `plots.py` counts the changes beyond ±20% (Figs 3D, 4C, S9, S13) or beyond each threshold (S14):
+```
+python3 perturbation_matrix.py 'sweep.states=[FF]' 'sweep.amps=[0,50,150,400]'                       # Fig 3D
+python3 perturbation_matrix.py 'sweep.states=[FF_FB]' 'sweep.amps=[0,150]' 'sweep.amp_pops=[L4E,L4PV]' # S13A
+python3 perturbation_matrix.py 'sweep.states=[spont,FF]' 'sweep.pert_amps=[-30,30]'                   # S14
+```
+
+### Snellius
+Scripts in `snellius/` (account `gisr137631`, partition `genoa`). Run them from the repository root:
+```bash
+source snellius/env.sh               # once on a login node: newest module stack + venv with brian2 2.9.0 (STACK=2025 to pin)
+sbatch snellius/benchmark.sbatch     # quarter node, under 45 min: compile time, time per run, estimate for paper.sbatch
+sbatch snellius/paper.sbatch         # one node: every paper figure, paper and professor protocols, then plots.py
+sbatch --export=ALL,PROTOCOLS=paper snellius/paper.sbatch   # one protocol only
+```
+Results go to `runs/` (or `$EXPERIMENT_PATH`), each run with its `figures/`. Copy them back with `rsync -av snellius:<repo>/runs/ runs/`. The C++ is compiled with `-march=native`: after switching partition, run `make clean-build`.
 
 ## Structure of the repository:
 ```text

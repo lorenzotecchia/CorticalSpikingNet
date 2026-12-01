@@ -6,12 +6,15 @@ Saves PNGs in <run_dir>/figures/. Uses whatever the run folder contains:
                    irregularity CV (Fig 2C left, S6), power spectrum of E rates (S5)
   metrics/perturbation_matrix_<state>.csv -> perturbation matrices (Figs 3A, 4A, 5B, 6B; values as in S7, S8, S11, S12)
                    and, if spont is there, comparison matrices (Figs 3C, 4B, 6D)
+  metrics/perturbation_matrix_<state>_amp<a>_pert<p>.csv (amplitude sweeps) -> marked_changes.csv, marked_vs_amp.png
+                   (Figs 3D, 4C, S9, S13) and marked_vs_threshold_<state>.png (S14)
 The first warmup_ms (default 500) are left out of all rate statistics while the network settles.
 """
 import ast
 import csv
 import glob
 import os
+import re
 import sys
 
 import matplotlib
@@ -189,10 +192,13 @@ def classes(m):
     return np.where(m > 20, 1, np.where(m < -20, -1, 0))
 
 
-def matrix_plot(values, colors_of, cmap, title, out_dir, name, outline=None, legend=None):
-    """ 16x16 matrix: rows = perturbed population, columns = observed population """
+def matrix_plot(values, colors_of, cmap, title, out_dir, name, outline=None, legend=None, vlim=1, cbar_label=None):
+    """ 16x16 matrix: rows = perturbed population, columns = observed population. With cbar_label, colours are a
+    continuous scale over [-vlim, vlim] (values beyond it get the end colour) instead of classes in [-1, 1]. """
     fig, ax = plt.subplots(figsize=(8.5, 8))
-    ax.imshow(colors_of, cmap=cmap, vmin=-1, vmax=1)
+    im = ax.imshow(colors_of, cmap=cmap, vmin=-vlim, vmax=vlim)
+    if cbar_label:
+        fig.colorbar(im, ax=ax, extend='both', shrink=0.6, pad=0.02).set_label(cbar_label)
     n = len(MATRIX_POPS)
     for r in range(n):
         for c in range(n):
@@ -203,7 +209,7 @@ def matrix_plot(values, colors_of, cmap, title, out_dir, name, outline=None, leg
             if outline is not None and outline[r, c] and not diag:
                 ax.add_patch(plt.Rectangle((c - 0.5, r - 0.5), 1, 1, fill=False, ec=INK, lw=1.5))
             ax.text(c, r, '' if np.isnan(v) else f'{v:.0f}', ha='center', va='center', fontsize=6,
-                    color='white' if diag else INK)
+                    color='white' if diag or (cbar_label and abs(colors_of[r, c]) > 0.6*vlim) else INK)
     for k in range(4, n, 4): # Layer boundaries
         ax.axhline(k - 0.5, color=MUTED, lw=1)
         ax.axvline(k - 0.5, color=MUTED, lw=1)
@@ -219,16 +225,57 @@ def matrix_plot(values, colors_of, cmap, title, out_dir, name, outline=None, leg
     save(fig, out_dir, name)
 
 
+SWEEP_NAME = re.compile(r'^(.+)_amp(-?[\d.]+)_pert(-?[\d.]+)$') # Conditions of amplitude sweeps (perturbation_matrix.py)
+THRESHOLDS = [5, 10, 20, 30, 40, 50, 70, 80, 90, 100, 150, 200] # % (S14)
+
+
+def marked_counts(sweep, run_dir, out_dir):
+    """ Number of marked changes per sweep condition: vs input amplitude (Figs 3D, 4C, S9, S13) and, for several
+    perturbation amplitudes, vs threshold (S14). Diagonal and NaN (silent before) cells are not counted. """
+    off_diag = ~np.eye(len(MATRIX_POPS), dtype=bool)
+    rows = []
+    for name, m in sweep.items():
+        state, amp, pert = SWEEP_NAME.match(name).groups()
+        v = m[off_diag]
+        for th in THRESHOLDS:
+            rows.append(dict(condition=name, state=state, amp=float(amp), pert=float(pert), threshold=th,
+                             n_up=int(np.sum(v > th)), n_down=int(np.sum(v < -th))))
+    df = pd.DataFrame(rows).sort_values(['state', 'pert', 'amp', 'threshold'])
+    df.to_csv(os.path.join(run_dir, 'metrics', 'marked_changes.csv'), index=False)
+    print('saved', os.path.join(run_dir, 'metrics', 'marked_changes.csv'))
+    if df.groupby('state').amp.nunique().max() > 1: # Amplitude sweep
+        d = df[df.threshold == 20]
+        fig, (ax_n, ax_p) = plt.subplots(1, 2, figsize=(9, 3.5))
+        for (state, pert), g in d.groupby(['state', 'pert']):
+            n = g.n_up + g.n_down
+            lbl = state if d.pert.nunique() == 1 else f'{state}, {pert:g} pA'
+            ax_n.plot(g.amp, n, 'o-', ms=3, label=lbl)
+            ax_p.plot(g.amp, 100*g.n_up/n.where(n > 0), 'o-', ms=3, label=lbl)
+        ax_n.set(xlabel='State input amplitude (pA)', ylabel='Changes beyond ±20%', ylim=(0, None))
+        ax_p.set(xlabel='State input amplitude (pA)', ylabel='Positive changes (%)', ylim=(0, 100))
+        ax_n.legend(frameon=False, fontsize=8)
+        save(fig, out_dir, 'marked_vs_amp.png')
+    if df.groupby('state').pert.nunique().max() > 1: # Perturbation sweep
+        for (state, amp), d in df.groupby(['state', 'amp']):
+            fig, ax = plt.subplots(figsize=(5, 3.5))
+            for pert, g in d.groupby('pert'):
+                ax.plot(g.threshold, g.n_up + g.n_down, 'o-', ms=3, label=f'{pert:g} pA')
+            ax.set(xlabel='Threshold (% change)', ylabel='Marked changes', xscale='log', title=f'{state} state')
+            ax.legend(frameon=False, fontsize=7, title='Perturbation')
+            save(fig, out_dir, f'marked_vs_threshold_{state}.png')
+
+
 def matrices(run_dir, out_dir):
     files = sorted(glob.glob(os.path.join(run_dir, 'metrics', 'perturbation_matrix_*.csv')))
     mats = {os.path.basename(f)[len('perturbation_matrix_'):-4]: pd.read_csv(f, index_col=0).loc[MATRIX_POPS, MATRIX_POPS].to_numpy()
             for f in files}
-    up, down, none = '#F2A8A0', '#9FBFE3', 'white'
+    sweep = {k: mats.pop(k) for k in list(mats) if SWEEP_NAME.match(k)}
+    if sweep:
+        marked_counts(sweep, run_dir, out_dir)
     for state, m in mats.items():
-        matrix_plot(m, classes(m), ListedColormap([down, none, up]),
-                    f'Perturbation matrix, {state} state: % rate change', out_dir, f'matrix_{state}.png',
-                    legend=[Patch(color=up, label='> +20%'), Patch(color=down, label='< -20%'),
-                            Patch(facecolor=none, edgecolor=MUTED, label='within ±20%')])
+        # Same scale in every state so matrices can be compared; box = beyond ±20% (the paper's red/blue)
+        matrix_plot(m, m, 'RdBu_r', f'Perturbation matrix, {state} state: % rate change (box = beyond ±20%)',
+                    out_dir, f'matrix_{state}.png', outline=np.abs(m) > 20, vlim=100, cbar_label='% rate change')
     if 'spont' in mats:
         more, less = '#F2A8A0', '#A8D5A2'
         for state, m in mats.items():

@@ -53,4 +53,4 @@ density: ## Synaptic density sweep (run_simulations.sh)
 	bash run_simulations.sh
 
 clean-build: ## Delete the compiled C++ model (forces a full rebuild)
-	rm -rf standalone_build
+	rm -rf standalone_build standalone_build_sweep

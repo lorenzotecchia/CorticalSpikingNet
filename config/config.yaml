@@ -10,8 +10,14 @@ input: # External input of a single run (simulate.py); changing it needs no reco
   pert: null # Population that gets the perturbation (pert_amp), e.g. L23E; null = none
   t_pert: 0 # ms, when the perturbation switches on
 
-sweep: # Perturbation matrices (perturbation_matrix.py); it sets t_sim = warmup + 2*window itself
+sweep: # Perturbation matrices (perturbation_matrix.py); it sets t_sim = warmup + 2*window + settle itself
+  # Rates: last `window` before the perturbation vs last `window` of the run. Paper: warmup 500, window 3000, settle 0
   states: [spont, FF, FB, FF_FB]
-  warmup: 500 # ms skipped at the start, while the network settles
-  window: 3000 # ms; rates in this window before the perturbation are compared to the same window after it
+  warmup: 1000 # ms skipped at the start, while the network settles into its state
+  window: 5000 # ms over which rates are averaged, before and after the perturbation
+  settle: 1000 # ms skipped after the perturbation switches on, so the response is measured at steady state
   workers: 8 # Simulations run at the same time, one core each
+  # Amplitude sweeps (no recompiling). Setting either one names matrices <state>_amp<pA>_pert<pA>
+  amps: null # pA, state input amplitudes to sweep (Fig 3D: states [FF]; Fig 4C: [FB]); null = the state's own
+  amp_pops: null # Populations whose input `amps` replaces (S13: [L4E,L4PV] in FF_FB); null = all of the state's
+  pert_amps: null # pA, perturbation amplitudes to sweep (S14: [-40,-30,-20,-10,10,20,30,40]); null = pert_amp (30)

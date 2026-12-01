@@ -58,10 +58,11 @@ class Network_main:
         self.__connect_neuronal_populations(cfg)
         self.__connect_recording_devices()
 
-    def build(self, t_sim):
-        """ Compiles the network into a C++ program that simulates t_sim.
+    def build(self, t_sim, directory='standalone_build'):
+        """ Compiles the network into a C++ program that simulates t_sim, in `directory`.
 
-        Compiling happens once; every call of run_with_input() reuses the program.
+        Compiling happens once; every call of run_with_input() reuses the program. Scripts that may run at the same time
+        need different directories: a build with another t_sim replaces the program while the other script uses it.
         """
         self.log.info('-----------------------------')
         self.log.info('Building')
@@ -69,33 +70,40 @@ class Network_main:
         self.net_run = Network(self.spike_mon, self.pops, self.Poisson_groups, self.S_Poisson,
                                 self.S_ampa, self.S_gaba, self.S_nmda) # Every object must be listed here to be simulated
         self.net_run.run(t_sim) # With build_on_run=False this only records the run; nothing is simulated yet
-        device.build(directory='standalone_build', run=False)
+        device.build(directory=directory, run=False)
         self.log.info('Finished building')
 
-    def run_with_input(self, results_dir, state='spont', pert_pop=None, t_state=0*ms, t_pert=0*ms):
+    def run_with_input(self, results_dir, state='spont', pert_pop=None, t_state=0*ms, t_pert=0*ms,
+                       state_amp=None, amp_pops=None, pert_amp=None):
         """ Runs the compiled program once with the given external input.
 
         Parameters
         ----------
-        results_dir: Folder for this run's raw results, relative to standalone_build (one per parallel run).
+        results_dir: Folder for this run's raw results, relative to the build directory (one per parallel run).
         state: Network state, a key of input_states in network_parameters.py (spont, FF, FB, FF_FB).
         pert_pop: Name of the population that gets the perturbation (pert_amp), or None.
         t_state, t_pert: Times at which the state input and the perturbation switch on.
+        state_amp: If given, replaces the state input amplitude of amp_pops (default: all of the state's populations).
+        pert_amp: If given, replaces net_dict['pert_amp']. Amplitudes are run_args, so neither recompiles.
         """
-        unknown = set(input_states[state]) | ({pert_pop} - {None})
+        amp_pops = set(input_states[state]) if amp_pops is None else set(amp_pops)
+        unknown = set(input_states[state]) | ({pert_pop} - {None}) | amp_pops
         unknown -= set(self.net_dict['populations'])
         assert not unknown, f'Unknown populations: {unknown}'
+        assert amp_pops <= set(input_states[state]), f'No input to {amp_pops - set(input_states[state])} in state {state}'
         run_args = {}
         for name, pop in zip(self.net_dict['populations'], self.pops):
             run_args[pop.t_state] = t_state
             run_args[pop.t_pert] = t_pert
             if name in input_states[state]:
                 amp, fraction = input_states[state][name]
+                if state_amp is not None and name in amp_pops:
+                    amp = state_amp
                 I_state = np.zeros(len(pop))*pA
                 I_state[:int(len(pop)*fraction)] = amp # First cells of the population, as in the original code
                 run_args[pop.I_state] = I_state
             if name == pert_pop:
-                run_args[pop.I_pert] = self.net_dict['pert_amp']
+                run_args[pop.I_pert] = self.net_dict['pert_amp'] if pert_amp is None else pert_amp
         self.log.info('Running: state %s, perturbation %s', state, pert_pop)
         device.run(results_directory=results_dir, run_args=run_args, with_output=False)
 
@@ -243,6 +251,7 @@ class Network_main:
             new_row = [self.net_dict['populations'][i], f'{mean_rate:.2f}']
             avg_firing_rates.loc[len(avg_firing_rates)] = new_row
         avg_firing_rates.to_csv(avg_firing_rates_path, index=False)
+        self.log.info('Total spikes: %s', sum(mon.num_spikes for mon in self.spike_mon))
 
     def write_data(self, spike_times_dir):
         """ Creates files with spike data.
