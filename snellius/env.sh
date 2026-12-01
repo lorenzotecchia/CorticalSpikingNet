@@ -17,7 +17,7 @@ else
 fi
 python3 -c 'import sys; assert sys.version_info >= (3, 10)' || { echo "brian2 2.9.0 needs Python >= 3.10, got $(python3 --version)"; return 1; }
 
-VENV=${VENV:-$HOME/venvs/corticalspikingnet-$STACK}
+VENV=${VENV:-$PWD/.venv-$STACK}
 if [ ! -x "$VENV/bin/python3" ]; then
     python3 -m venv --system-site-packages "$VENV" # Keep the stack's optimised numpy/scipy
     "$VENV/bin/pip" install --quiet brian2==2.9.0 hydra-core pyyaml || { rm -rf "$VENV"; return 1; }

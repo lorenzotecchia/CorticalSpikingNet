@@ -17,3 +17,6 @@ CLAUDE.md
 
 # Slurm logs of snellius/*.sbatch
 csn_*.out
+
+# Python venvs (snellius/env.sh)
+.venv*
