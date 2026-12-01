@@ -4,10 +4,18 @@
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then echo "Source this script: source snellius/env.sh"; exit 1; fi
 
 module purge
-# Year stacks are modules named 2023, 2024, 2025, ...; take the newest one
-STACK=${STACK:-$(module -t avail 2>&1 | sed 's|/$||; s|(default)||' | grep -E '^20[0-9]{2}$' | sort | tail -1)}
-STACK=${STACK:-2025}
-module load "$STACK" matplotlib # matplotlib brings Python, SciPy-bundle (numpy, scipy, pandas) and GCC of that stack
+# matplotlib brings Python, SciPy-bundle (numpy, scipy, pandas) and GCC of that stack
+if [ -n "${STACK:-}" ]; then
+    module load "$STACK" matplotlib || return 1
+else
+    # Year stacks are modules named 2023, 2024, ...; take the newest that loads (a new year can be an empty placeholder)
+    for STACK in $(module -t avail 2>&1 | sed 's|/$||; s|(default)||' | grep -E '^20[0-9]{2}$' | sort -r); do
+        module load "$STACK" matplotlib 2>/dev/null && break
+        module purge; STACK=
+    done
+    [ -n "$STACK" ] || { echo "No year stack with matplotlib loads"; return 1; }
+fi
+python3 -c 'import sys; assert sys.version_info >= (3, 10)' || { echo "brian2 2.9.0 needs Python >= 3.10, got $(python3 --version)"; return 1; }
 
 VENV=${VENV:-$HOME/venvs/corticalspikingnet-$STACK}
 if [ ! -x "$VENV/bin/python3" ]; then
