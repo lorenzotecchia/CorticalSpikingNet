@@ -94,7 +94,9 @@ fast system.
 
 Each step ends in a check. Steps 1–3 are code; steps 4–5 are readouts.
 
-1. **Weight lesions in the config.** Add to `config/config.yaml`:
+1. **Weight lesions in the config.** *Done 2026-12-01*: rules use `final_scale` (scale at stage 10) and optional
+   `target_layers`; stage 0 regression gives 26973 spikes; rebuild ~130 s; unit test `tests/test_lesion.py`.
+   Original sketch:
    ```yaml
    lesion:
      stage: 0            # 0..10; 0 = healthy
@@ -181,7 +183,12 @@ Mac. E5 is about 1400 runs, roughly 1.5 h on 8 workers plus one rebuild per stag
 ## 10. Open checks
 
 - [ ] `run_args` with a per-neuron `v_th` array works in this standalone build, as it does for `I_state`.
-- [ ] Rebuild time per stage, and whether separate build directories run safely in parallel.
-- [ ] Wall time per 12 s run.
-- [ ] Which `strength[E][PV]` entries are non-zero across layers (defines version B).
+- [x] Rebuild time per lesion setting: ~130 s, incremental, in the same build directory (measured with a sweep running
+  alongside). Separate directories for parallel stages would each need a full first build: not tested.
+- [ ] Wall time per 12 s run. (3.5 s runs: 476 in 31 min on 10 workers, so ~39 s per run per worker.)
+- [x] Non-zero PV→E connections (`strength[target][source]`): L23E ← L23PV, L4PV, L6PV; L4E ← L23PV, L4PV, L6PV;
+  L5E ← L23PV, L4PV, L5PV, L6PV; L6E ← L5PV, L6PV. L6PV reaches the E cells of every layer, so version C (L5/6 PV)
+  also changes inhibition in L2/3 and L4. Strongest E→PV: L6E→L6PV (3.8), L5E→L6PV (2.5).
+- [ ] First result: stage 10 of version A changes spont rates very little (L23E 0.30 → 0.36 Hz). L2/3 E is nearly silent
+  in spont, so check FF before concluding anything.
 - [ ] Sanchez-Todo tau curve: the published text (item 9HZ6EYTW) also gives no formula, only "a sigmoid … peaking later". Check its Fig 3b, or Appendix S1 online.

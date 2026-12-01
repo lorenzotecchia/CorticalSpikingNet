@@ -9,6 +9,9 @@ Saves PNGs in <run_dir>/figures/. Uses whatever the run folder contains:
   metrics/perturbation_matrix_<state>_amp<a>_pert<p>.csv (amplitude sweeps) -> marked_changes.csv, marked_vs_amp.png
                    (Figs 3D, 4C, S9, S13) and marked_vs_threshold_<state>.png (S14)
 The first warmup_ms (default 500) are left out of all rate statistics while the network settles.
+
+Usage for lesion experiments: python plots.py --stages <experiment dir, e.g. runs/E1> [warmup_ms, default 1000]
+  -> stage_metrics.csv and stage_curves_<state>.png (rates and burst ratio vs disease stage, per lesion version)
 """
 import ast
 import csv
@@ -255,14 +258,19 @@ def marked_counts(sweep, run_dir, out_dir):
         ax_p.set(xlabel='State input amplitude (pA)', ylabel='Positive changes (%)', ylim=(0, 100))
         ax_n.legend(frameon=False, fontsize=8)
         save(fig, out_dir, 'marked_vs_amp.png')
-    if df.groupby('state').pert.nunique().max() > 1: # Perturbation sweep
-        for (state, amp), d in df.groupby(['state', 'amp']):
-            fig, ax = plt.subplots(figsize=(5, 3.5))
-            for pert, g in d.groupby('pert'):
-                ax.plot(g.threshold, g.n_up + g.n_down, 'o-', ms=3, label=f'{pert:g} pA')
-            ax.set(xlabel='Threshold (% change)', ylabel='Marked changes', xscale='log', title=f'{state} state')
-            ax.legend(frameon=False, fontsize=7, title='Perturbation')
-            save(fig, out_dir, f'marked_vs_threshold_{state}.png')
+    # Marked changes vs threshold, one line per swept amplitude (S14 for perturbation sweeps)
+    if df.groupby('state').pert.nunique().max() > 1:
+        line, fixed, title = 'pert', 'amp', 'Perturbation'
+    else:
+        line, fixed, title = 'amp', 'pert', 'State input'
+    for (state, _), d in df.groupby(['state', fixed]):
+        fig, ax = plt.subplots(figsize=(5, 3.5))
+        groups = list(d.groupby(line))
+        for color, (v, g) in zip(plt.cm.viridis(np.linspace(0, 0.9, len(groups))), groups):
+            ax.plot(g.threshold, g.n_up + g.n_down, 'o-', ms=3, color=color, label=f'{v:g} pA')
+        ax.set(xlabel='Threshold (% change)', ylabel='Marked changes', xscale='log', title=f'{state} state')
+        ax.legend(frameon=False, fontsize=7, title=title, ncol=2 if len(groups) > 8 else 1)
+        save(fig, out_dir, f'marked_vs_threshold_{state}.png')
 
 
 def matrices(run_dir, out_dir):
@@ -292,7 +300,54 @@ def matrices(run_dir, out_dir):
             print(f'Frobenius norm |{state} - spont| = {np.linalg.norm(np.nan_to_num(m - mats["spont"])):.1f}')
 
 
+def burst_ratio(trains, t0, t1):
+    """ Fraction of inter-spike intervals shorter than 10 ms (burst criterion of Papanikolaou et al. 2025) """
+    isi = np.concatenate([np.diff(t[(t >= t0) & (t < t1)]) for t in trains.values()] + [np.array([])])
+    return np.mean(isi < 10) if len(isi) else np.nan
+
+
+def stage_curves(exp_dir, warmup):
+    """ Lesion experiments (experiments/e1_stage_curve.sh): mean rate and burst ratio of every population vs disease
+    stage, one line per lesion version; the healthy run (stage 0) starts every line. Run folders are named
+    run_<time>_<E#>_<version>_s<stage>_<state>. Saves stage_metrics.csv and stage_curves_<state>.png in exp_dir. """
+    rows = []
+    for run_dir in sorted(glob.glob(os.path.join(exp_dir, 'run_*'))):
+        with open(os.path.join(run_dir, 'config.yaml')) as f:
+            cfg = yaml.safe_load(f)
+        spikes = load_spikes(run_dir)
+        rates = neuron_rates(spikes, warmup, cfg['t_sim'])
+        for pop in POPS:
+            rows.append(dict(version=cfg['experiment_type'].split('_')[1], stage=cfg['lesion']['stage'],
+                             state=cfg['input']['state'], pop=pop, rate=rates[pop].mean(),
+                             burst=burst_ratio(spikes[pop], warmup, cfg['t_sim'])))
+    df = pd.DataFrame(rows)
+    df.to_csv(os.path.join(exp_dir, 'stage_metrics.csv'), index=False)
+    healthy = df[df.version == 'healthy']
+    versions = sorted(set(df.version) - {'healthy'})
+    for state, d in df.groupby('state'):
+        fig, axes = plt.subplots(3, 4, figsize=(11, 7.5), sharex=True)
+        for col, lay in enumerate(['L23', 'L4', 'L5', 'L6']):
+            for ax, (kind, metric) in zip(axes[:, col], [('E', 'rate'), ('PV', 'rate'), ('E', 'burst')]):
+                pop = lay + kind
+                for color, v in zip(plt.cm.viridis(np.linspace(0, 0.8, len(versions))), versions):
+                    g = pd.concat([healthy[(healthy.state == state) & (healthy['pop'] == pop)],
+                                   d[(d.version == v) & (d['pop'] == pop)]]).sort_values('stage')
+                    ax.plot(g.stage, g[metric]*(100 if metric == 'burst' else 1), 'o-', ms=3, color=color, label=v)
+                ax.set_title(f'{label(pop)} {"burst ISIs <10 ms (%)" if metric == "burst" else "rate (Hz)"}', fontsize=8)
+                ax.set_ylim(bottom=0) # From 0, so small changes look small
+                ax.set_xticks(range(0, 11, 2))
+                ax.grid(color=GRID, lw=0.6)
+        for ax in axes[-1]:
+            ax.set_xlabel('Disease stage')
+        axes[0, 0].legend(frameon=False, fontsize=7, title='Lesion version')
+        fig.suptitle(f'{state} state: PV→E lesion vs disease stage')
+        fig.tight_layout()
+        save(fig, exp_dir, f'stage_curves_{state}.png')
+
+
 def main():
+    if sys.argv[1] == '--stages': # python plots.py --stages <experiment dir> [warmup_ms]
+        return stage_curves(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1000.)
     run_dir = sys.argv[1]
     warmup = float(sys.argv[2]) if len(sys.argv) > 2 else 500.
     out_dir = os.path.join(run_dir, 'figures')

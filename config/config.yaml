@@ -10,6 +10,12 @@ input: # External input of a single run (simulate.py); changing it needs no reco
   pert: null # Population that gets the perturbation (pert_amp), e.g. L23E; null = none
   t_pert: 0 # ms, when the perturbation switches on
 
+lesion: # AD weight lesions (plans/AD_PV_lesion_plan.md). Weights are compiled in, so changing this rebuilds
+  stage: 0 # Disease stage, 0 (healthy) .. 10 (severe AD); damage follows Sanchez-Todo et al. (2026)
+  # Each rule scales the weights of matching connections down to final_scale at stage 10, e.g.
+  # {source: PV, target: E, layers: [L23], target_layers: [L23], final_scale: 0.255} (layers = source layers; both optional)
+  rules: []
+
 sweep: # Perturbation matrices (perturbation_matrix.py); it sets t_sim = warmup + 2*window + settle itself
   # Rates: last `window` before the perturbation vs last `window` of the run. Paper: warmup 500, window 3000, settle 0
   states: [spont, FF, FB, FF_FB]

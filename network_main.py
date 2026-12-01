@@ -6,7 +6,29 @@ import numpy as np
 import os
 import csv
 import pandas as pd
+import re
 from network_parameters import input_states
+
+
+def abeta_damage(stage):
+    """ Cumulative Abeta-oligomer damage in [0, 1] at disease stage 0 (healthy) .. 10 (severe AD), as in Sanchez-Todo
+    et al. (2026): normalised cumulative sum of a Gaussian (mean 6, SD 1.5) that starts at stage 2. """
+    x = np.linspace(0, 10, 1001)
+    c = np.cumsum(np.exp(-(x - 6)**2/(2*1.5**2))*(x > 2)) # Strict: no damage up to and including stage 2
+    return float(np.interp(stage, x, (c - c[0])/(c[-1] - c[0])))
+
+
+def lesion_scale(target, source, lesion):
+    """ Factor on the weights from population `source` onto `target` (names such as 'L23PV'). Each matching rule
+    contributes 1 - (1 - final_scale)*damage(stage), so the factor is 1 at stage 0 and final_scale at stage 10.
+    A rule matches on cell type (source, target) and, if given, on layer (layers = source layers, target_layers). """
+    (s_layer, s_type), (t_layer, t_type) = [re.fullmatch(r'(L\d+)(E|PV|SST|VIP)', p).groups() for p in (source, target)]
+    scale = 1.
+    for r in (lesion or {}).get('rules') or []:
+        if (r['source'] == s_type and r['target'] == t_type and s_layer in r.get('layers', [s_layer])
+                and t_layer in r.get('target_layers', [t_layer])):
+            scale *= 1 - (1 - r['final_scale'])*abeta_damage(lesion['stage'])
+    return scale
 
 
 class Network_main:
@@ -177,6 +199,11 @@ class Network_main:
                 strength = self.net_dict['synaptic_strength'][n][m]
                 if p == 0 or strength == 0:
                     continue # No connection: skip it instead of building an empty Synapses object
+                pops = self.net_dict['populations']
+                scale = lesion_scale(pops[n], pops[m], cfg.get('lesion'))
+                if scale != 1: # Skipped at 1 so the healthy network stays spike-identical
+                    strength *= scale
+                    self.log.info('Lesion: %s -> %s weights x%.3f', pops[m], pops[n], scale)
                 if m in nmda_eqs: # Excitatory: AMPA and NMDA synapses, drawn with 0.8*p and 0.2*p
                     receptors = [('w : 1', 's_ampa_post += w', self.net_dict['proportion_AMPA'], self.S_ampa),
                                  (self.eqs_dict[nmda_eqs[m]], 'x += 1', self.net_dict['proportion_NMDA'], self.S_nmda)]
