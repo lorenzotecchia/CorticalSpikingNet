@@ -10,7 +10,7 @@ if [ -n "${STACK:-}" ]; then
 else
     # Year stacks are modules named 2023, 2024, ...; take the newest that loads (a new year can be an empty placeholder)
     for STACK in $(module -t avail 2>&1 | sed 's|/$||; s|(default)||' | grep -E '^20[0-9]{2}$' | sort -r); do
-        module load "$STACK" matplotlib 2>/dev/null && break
+        module load "$STACK" matplotlib &>/dev/null && break # Lmod may print errors on stdout
         module purge; STACK=
     done
     [ -n "$STACK" ] || { echo "No year stack with matplotlib loads"; return 1; }
