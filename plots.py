@@ -10,6 +10,9 @@ Saves PNGs in <run_dir>/figures/. Uses whatever the run folder contains:
                    (Figs 3D, 4C, S9, S13) and marked_vs_threshold_<state>.png (S14)
 The first warmup_ms (default 500) are left out of all rate statistics while the network settles.
 
+Lesion as the perturbation, vs drive: python plots.py --lesion <healthy sweep run> <lesioned sweep run>
+  -> metrics/lesion_vs_healthy.csv and figures/lesion_vs_drive.png in the lesioned run
+
 Usage for lesion experiments: python plots.py --stages <experiment dir, e.g. runs/E1> [warmup_ms, default 1000]
   -> stage_metrics.csv and stage_curves_<state>.png (rates and burst ratio vs disease stage, per lesion version)
 """
@@ -345,7 +348,41 @@ def stage_curves(exp_dir, warmup):
         save(fig, exp_dir, f'stage_curves_{state}.png')
 
 
+def lesion_vs_drive(healthy_dir, lesion_dir, threshold=20):
+    """ The lesion as the perturbation (experiments/lesion_vs_drive.sh): at each state input amplitude, % rate change
+    of every population, lesioned vs healthy (same seed, same protocol), from the two sweeps' baseline_rates.csv.
+    Plots the number of populations beyond +-threshold (as Moreni Figs 3D/4C count marked changes) and the mean
+    absolute change in Hz (% changes shrink when rates rise, so both are shown). Output in lesion_dir/figures. """
+    h, les = [pd.read_csv(os.path.join(d, 'metrics', 'baseline_rates.csv'), index_col=0).loc[MATRIX_POPS]
+              for d in (healthy_dir, lesion_dir)]
+    rows = []
+    for cond in h.columns:
+        state, amp, _ = SWEEP_NAME.match(cond).groups()
+        pct = 100*(les[cond] - h[cond])/h[cond].where(h[cond] > 0) # NaN if silent when healthy
+        rows += [dict(state=state, amp=float(amp), pop=p, healthy_hz=h[cond][p], lesion_hz=les[cond][p], pct=pct[p])
+                 for p in MATRIX_POPS]
+    df = pd.DataFrame(rows)
+    out_dir = os.path.join(lesion_dir, 'figures')
+    os.makedirs(out_dir, exist_ok=True)
+    df.to_csv(os.path.join(lesion_dir, 'metrics', 'lesion_vs_healthy.csv'), index=False)
+    summary = df.assign(marked=df.pct.abs() > threshold, abs_hz=(df.lesion_hz - df.healthy_hz).abs()).groupby(
+        ['state', 'amp']).agg(marked=('marked', 'sum'), abs_hz=('abs_hz', 'mean')).reset_index()
+    fig, (ax_n, ax_hz) = plt.subplots(1, 2, figsize=(9, 3.5))
+    for state, g in summary.groupby('state'):
+        ax_n.plot(g.amp, g.marked, 'o-', ms=3, label=state)
+        ax_hz.plot(g.amp, g.abs_hz, 'o-', ms=3, label=state)
+    ax_n.set(xlabel='State input amplitude (pA)', ylabel=f'Populations beyond ±{threshold}%', ylim=(0, len(MATRIX_POPS)))
+    ax_hz.set(xlabel='State input amplitude (pA)', ylabel='Mean |rate change| (Hz)', ylim=(0, None))
+    ax_n.legend(frameon=False)
+    fig.suptitle('Effect of the lesion (lesioned vs healthy) vs drive')
+    fig.tight_layout()
+    save(fig, out_dir, 'lesion_vs_drive.png')
+    return summary
+
+
 def main():
+    if sys.argv[1] == '--lesion': # python plots.py --lesion <healthy sweep run> <lesioned sweep run>
+        return print(lesion_vs_drive(sys.argv[2], sys.argv[3]).to_string(index=False))
     if sys.argv[1] == '--stages': # python plots.py --stages <experiment dir> [warmup_ms]
         return stage_curves(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1000.)
     run_dir = sys.argv[1]

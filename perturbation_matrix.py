@@ -77,7 +77,8 @@ def main(cfg: DictConfig):
 
     pops = net_dict['populations']
     conds = conditions(cfg)
-    jobs = [(name, state, amp, pert, pert_pop) for name, state, amp, pert in conds for pert_pop in pops]
+    pert_pops = cfg.sweep.get('pert_pops') or pops # A subset when only the baseline rates are needed
+    jobs = [(name, state, amp, pert, pert_pop) for name, state, amp, pert in conds for pert_pop in pert_pops]
     changes = {name: {} for name, *_ in conds}
     baselines = {}
     # fork: workers inherit the built network; one fresh worker per job, so no state carries over between runs.
@@ -89,7 +90,7 @@ def main(cfg: DictConfig):
             baselines[cond] = before # Same seed in every run, so the baseline of a condition is the same in all its runs
 
     for cond, rows in changes.items():
-        pd.DataFrame([rows[p] for p in pops], index=pops, columns=pops).round(2).to_csv(
+        pd.DataFrame([rows.get(p, np.full(len(pops), np.nan)) for p in pops], index=pops, columns=pops).round(2).to_csv(
             os.path.join(metrics_dir, f'perturbation_matrix_{cond}.csv'))
     pd.DataFrame(baselines, index=pops).round(3).to_csv(os.path.join(metrics_dir, 'baseline_rates.csv'))
     log.info('Saved perturbation matrices in %s', metrics_dir)

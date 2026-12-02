@@ -10,10 +10,20 @@ reproduces the biphasic course of Alzheimer's disease (AD): first hyperexcitabil
 pyramidal (tau) damage is added. Moreni et al. show that in a **spiking** V1 column, feedforward (FF) and feedback (FB)
 drive make the column robust to small perturbations (Figs 3D, 4C).
 
-The exam question joins the two papers:
+The exam question (corrected 2026-12-02) looks at the AD process from the same point of view as Moreni's robustness
+result:
 
-> Does the PV→E lesion that reproduces AD in a neural mass model have the same effect in a cell-type- and
-> layer-resolved spiking column? And how does it change the column's robustness to perturbations under FF/FB drive?
+> In Moreni Figs 3D/4C, stronger FF or FB input makes the column's spike changes smaller. Treat the AD weakening
+> of PV→pyramidal coupling as the perturbation: does stronger FF/FB drive also shrink the effect of the PV→E
+> decoupling, the way it shrinks the effect of a 30 pA perturbation?
+
+So the x-axis is FF/FB amplitude, as in 3D/4C, and the "perturbation" is the PV→E lesion instead of a current
+injection.
+
+**The experiment for this question** is `experiments/lesion_vs_drive.sh`: the same FF/FB amplitude sweep (0–400 pA),
+healthy and with PV→E ×0.5 in all layers. `plots.py --lesion` then counts, at each amplitude, the populations whose
+rate changes beyond ±20% (lesioned vs healthy) and shows the mean absolute change in Hz next to it. The stages,
+tau, controls and oscillation ideas in sections 4–6 are future work, for the discussion.
 
 The spiking model adds three things the neural mass model cannot give: **which layer's** PV cells matter, a
 **robustness-vs-drive** readout, and **spike-level** measures (bursts, CV, per-cell spread) that can be compared with
@@ -26,6 +36,7 @@ Papanikolaou's in vivo data.
 | Sanchez-Todo et al. 2026, *Hum Brain Mapp* [9HZ6EYTW] | The lesion and its stages, parameter ranges (Table 2, p13), healthy values (Table 3, p22), results (Figs 4–9). **Note:** page numbers refer to the bioRxiv preprint (33 pp, attachment `10.1002_hbm.70428.pdf`). The same item also holds the published PDF (19 pp, "Full Text PDF"). The schedule and ranges are the same in both, but in the published version Table 3 (healthy values) is in the online Appendix S1, not in the PDF. |
 | de Palma Aristides et al. 2026, *PLoS CB* [TSTZ4Y6B] | Layer placement of the LaNMM populations (p3), bifurcation analysis of the same lesion (Sec 3.3, pp13–14), two-column FF/FB scheme (Sec 3.4, p14) |
 | Moreni et al. 2025, *PLoS CB* [6MUV9N3J] | The column; "no strong oscillatory activity" in the spont/FF/FB states (p6, S5/S6 Figs); limitations: point neurons, no plasticity, high FF rates (pp15–16); "PV cells and NMDA receptors … pathology" (p17) |
+| Moreni, Zou, Pennartz & Mejias 2025, *Front Comput Neurosci* 19:1568143 [HFDQSR9N] | Same column: no rhythms at baseline; STDP on E→E synapses gives ~26 Hz low-gamma, starting in L4 under strong FF and spreading to other layers (p8); stronger FF makes it faster, FB to L5 suppresses it (pp11–12); silencing PV cells (L4 PV above all) drops its power the most (pp12–14, 17); no alpha. Route to a spectral readout of the PV→E lesion. |
 | Papanikolaou et al. 2025, *Neuron* [XY76NYGY] | Experimental target in V1: L5/6 fast-spiking cells fire less, lose excitatory input (NPTX2/GluA4), L5/6 regular-spiking cells burst more, L5 shows prolonged Ca transients |
 | Alexandersen et al. 2026, *IEEE RBME* review | Framing: timescale separation justifies one steady-state simulation per stage (Sec IV-C1); neuron→population→whole-brain scales (Fig 4b) |
 
