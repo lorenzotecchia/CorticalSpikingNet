@@ -4,16 +4,22 @@
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then echo "Source this script: source snellius/env.sh"; exit 1; fi
 
 module purge
-# matplotlib brings Python, SciPy-bundle (numpy, scipy, pandas) and GCC of that stack
+# matplotlib brings Python, SciPy-bundle (numpy, scipy, pandas) and GCC of that stack. Its modules are only visible
+# once the year stack is loaded, so load in two steps, taking the newest matplotlib the stack lists
+load_stack() {
+    module load "$1" || return 1
+    local mpl; mpl=$(module -t avail matplotlib 2>&1 | grep '^matplotlib/' | sort -V | tail -1)
+    [ -n "$mpl" ] && module load "$mpl"
+}
 if [ -n "${STACK:-}" ]; then
-    module load "$STACK" matplotlib || return 1
+    load_stack "$STACK" || { echo "Stack $STACK or its matplotlib does not load"; return 1; }
 else
     # Year stacks are modules named 2023, 2024, ...; take the newest that loads (a new year can be an empty placeholder)
     for STACK in $(module -t avail 2>&1 | sed 's|/$||; s|(default)||' | grep -E '^20[0-9]{2}$' | sort -r); do
-        module load "$STACK" matplotlib &>/dev/null && break # Lmod may print errors on stdout
+        load_stack "$STACK" &>/dev/null && break # Lmod may print errors on stdout
         module purge; STACK=
     done
-    [ -n "$STACK" ] || { echo "No year stack with matplotlib loads"; return 1; }
+    [ -n "$STACK" ] || { echo "No year stack with matplotlib loads (try STACK=2025 source snellius/env.sh to see why)"; return 1; }
 fi
 python3 -c 'import sys; assert sys.version_info >= (3, 10)' || { echo "brian2 2.9.0 needs Python >= 3.10, got $(python3 --version)"; return 1; }
 
