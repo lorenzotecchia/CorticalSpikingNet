@@ -12,6 +12,8 @@ The first warmup_ms (default 500) are left out of all rate statistics while the 
 
 Lesion as the perturbation, vs drive: python plots.py --lesion <healthy sweep run> <lesioned sweep run>
   -> metrics/lesion_vs_healthy.csv and figures/lesion_vs_drive.png in the lesioned run
+Over seeds: python plots.py --seeds <dir of the runs, e.g. runs/lesion_vs_drive>
+  -> lesion_seeds.csv and lesion_seeds.png in that dir (each seed thin, mean thick, per state and PV->E scale)
 
 Usage for lesion experiments: python plots.py --stages <experiment dir, e.g. runs/E1> [warmup_ms, default 1000]
   -> stage_metrics.csv and stage_curves_<state>.png (rates and burst ratio vs disease stage, per lesion version)
@@ -348,6 +350,50 @@ def stage_curves(exp_dir, warmup):
         save(fig, exp_dir, f'stage_curves_{state}.png')
 
 
+def lesion_effect(df, threshold, by=('state', 'amp')):
+    """ Per group of a lesion_vs_healthy table: populations beyond +-threshold %, and mean absolute change in Hz. """
+    return df.assign(marked=df.pct.abs() > threshold, abs_hz=(df.lesion_hz - df.healthy_hz).abs()).groupby(
+        list(by)).agg(marked=('marked', 'sum'), abs_hz=('abs_hz', 'mean')).reset_index()
+
+
+LESION_RUN = re.compile(r'_PVE_x([\d.]+)_seed(\d+)$') # Lesioned runs of experiments/lesion_vs_drive.sh
+
+
+def lesion_seeds(exp_dir, threshold=20):
+    """ lesion_vs_drive over seeds: reads metrics/lesion_vs_healthy.csv of every run_*_PVE_x<scale>_seed<s> in exp_dir
+    (written by --lesion; the latest run wins if a seed was run twice). Plots, per state and PV->E scale, each seed as a
+    thin line and the seed mean as a thick one. Saves lesion_seeds.csv and lesion_seeds.png in exp_dir. """
+    runs = {}
+    for run_dir in sorted(glob.glob(os.path.join(exp_dir, 'run_*'))): # Sorted by time stamp, so later runs overwrite
+        m = LESION_RUN.search(run_dir)
+        if m and os.path.exists(os.path.join(run_dir, 'metrics', 'lesion_vs_healthy.csv')):
+            runs[float(m[1]), int(m[2])] = run_dir
+    if not runs:
+        sys.exit(f'No run_*_PVE_x<scale>_seed<s> with metrics/lesion_vs_healthy.csv in {exp_dir}')
+    df = pd.concat(pd.read_csv(os.path.join(d, 'metrics', 'lesion_vs_healthy.csv')).assign(scale=sc, seed=sd)
+                   for (sc, sd), d in runs.items())
+    summary = lesion_effect(df, threshold, ('scale', 'seed', 'state', 'amp'))
+    summary.to_csv(os.path.join(exp_dir, 'lesion_seeds.csv'), index=False)
+    states, scales = sorted(summary.state.unique(), reverse=True), sorted(summary.scale.unique(), reverse=True)
+    fig, axes = plt.subplots(2, len(states), figsize=(4.5*len(states), 6), sharex=True, squeeze=False)
+    for col, state in enumerate(states):
+        for color, sc in zip(plt.cm.viridis(np.linspace(0, 0.8, len(scales))), scales):
+            g = summary[(summary.state == state) & (summary.scale == sc)]
+            mean = g.groupby('amp')[['marked', 'abs_hz']].mean()
+            for ax, metric in zip(axes[:, col], ('marked', 'abs_hz')):
+                for _, gs in g.groupby('seed'):
+                    ax.plot(gs.amp, gs[metric], '-', color=color, lw=0.8, alpha=0.35)
+                ax.plot(mean.index, mean[metric], 'o-', ms=3, color=color,
+                        label=f'PV→E ×{sc:g} ({g.seed.nunique()} seeds)')
+        axes[0, col].set(title=f'{state} state', ylabel=f'Populations beyond ±{threshold}%', ylim=(0, len(MATRIX_POPS)))
+        axes[1, col].set(xlabel='State input amplitude (pA)', ylabel='Mean |rate change| (Hz)', ylim=(0, None))
+    axes[0, 0].legend(frameon=False)
+    fig.suptitle('Effect of the lesion (lesioned vs healthy) vs drive: thin lines = seeds, thick = mean')
+    fig.tight_layout()
+    save(fig, exp_dir, 'lesion_seeds.png')
+    return summary.groupby(['scale', 'state', 'amp'])[['marked', 'abs_hz']].agg(['mean', 'std']).round(2)
+
+
 def lesion_vs_drive(healthy_dir, lesion_dir, threshold=20):
     """ The lesion as the perturbation (experiments/lesion_vs_drive.sh): at each state input amplitude, % rate change
     of every population, lesioned vs healthy (same seed, same protocol), from the two sweeps' baseline_rates.csv.
@@ -365,8 +411,7 @@ def lesion_vs_drive(healthy_dir, lesion_dir, threshold=20):
     out_dir = os.path.join(lesion_dir, 'figures')
     os.makedirs(out_dir, exist_ok=True)
     df.to_csv(os.path.join(lesion_dir, 'metrics', 'lesion_vs_healthy.csv'), index=False)
-    summary = df.assign(marked=df.pct.abs() > threshold, abs_hz=(df.lesion_hz - df.healthy_hz).abs()).groupby(
-        ['state', 'amp']).agg(marked=('marked', 'sum'), abs_hz=('abs_hz', 'mean')).reset_index()
+    summary = lesion_effect(df, threshold)
     fig, (ax_n, ax_hz) = plt.subplots(1, 2, figsize=(9, 3.5))
     for state, g in summary.groupby('state'):
         ax_n.plot(g.amp, g.marked, 'o-', ms=3, label=state)
@@ -383,6 +428,8 @@ def lesion_vs_drive(healthy_dir, lesion_dir, threshold=20):
 def main():
     if sys.argv[1] == '--lesion': # python plots.py --lesion <healthy sweep run> <lesioned sweep run>
         return print(lesion_vs_drive(sys.argv[2], sys.argv[3]).to_string(index=False))
+    if sys.argv[1] == '--seeds': # python plots.py --seeds <experiment dir, e.g. runs/lesion_vs_drive>
+        return print(lesion_seeds(sys.argv[2]).to_string())
     if sys.argv[1] == '--stages': # python plots.py --stages <experiment dir> [warmup_ms]
         return stage_curves(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1000.)
     run_dir = sys.argv[1]

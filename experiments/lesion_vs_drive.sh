@@ -23,3 +23,4 @@ for seed in $SEEDS; do
     $PY plots.py --lesion $healthy $(ls -td $EXPERIMENT_PATH/run_*_PVE_x${s}_seed$seed | head -1)
   done
 done
+$PY plots.py --seeds $EXPERIMENT_PATH # Summary over seeds and scales
