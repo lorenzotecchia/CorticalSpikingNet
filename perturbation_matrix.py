@@ -74,7 +74,8 @@ def main(cfg: DictConfig):
     NET = network_main.Network_main(net_dict, neuron_dict, receptors_dict, eqs_dict, log)
     NET.create()
     NET.connect(cfg)
-    NET.build(sweep_time(cfg), 'standalone_build_sweep') # Own build: simulate.py runs can go on meanwhile
+    # Own build: simulate.py runs can go on meanwhile. BUILD_DIR: one per concurrent sweep, e.g. node-local disk on Slurm
+    NET.build(sweep_time(cfg), os.environ.get('BUILD_DIR', 'standalone_build_sweep'))
 
     pops = net_dict['populations']
     conds = conditions(cfg)

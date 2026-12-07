@@ -12,7 +12,7 @@ The first warmup_ms (default 500) are left out of all rate statistics while the 
 
 Lesion as the perturbation, vs drive: python plots.py --lesion <healthy sweep run> <lesioned sweep run>
   -> metrics/lesion_vs_healthy.csv and figures/lesion_vs_drive.png in the lesioned run
-Over seeds: python plots.py --seeds <dir of the runs, e.g. runs/lesion_vs_drive>
+Over seeds: python plots.py --seeds <dir of the runs, e.g. runs/lesion_vs_drive>  (does --lesion for every pair too)
   -> lesion_seeds.csv and lesion_seeds.png in that dir (each seed thin, mean thick, per state and PV->E scale)
 
 Usage for lesion experiments: python plots.py --stages <experiment dir, e.g. runs/E1> [warmup_ms, default 1000]
@@ -357,19 +357,27 @@ def lesion_effect(df, threshold, by=('state', 'amp')):
 
 
 LESION_RUN = re.compile(r'_PVE_x([\d.]+)_seed(\d+)$') # Lesioned runs of experiments/lesion_vs_drive.sh
+HEALTHY_RUN = re.compile(r'_healthy_seed(\d+)$')
 
 
 def lesion_seeds(exp_dir, threshold=20):
-    """ lesion_vs_drive over seeds: reads metrics/lesion_vs_healthy.csv of every run_*_PVE_x<scale>_seed<s> in exp_dir
-    (written by --lesion; the latest run wins if a seed was run twice). Plots, per state and PV->E scale, each seed as a
-    thin line and the seed mean as a thick one. Saves lesion_seeds.csv and lesion_seeds.png in exp_dir. """
-    runs = {}
+    """ lesion_vs_drive over seeds: pairs every finished run_*_PVE_x<scale>_seed<s> in exp_dir with run_*_healthy_seed<s>
+    (the latest run wins if one was run twice), runs lesion_vs_drive on each pair (its csv and figure per pair), then
+    plots, per state and PV->E scale, each seed as a thin line and the seed mean as a thick one.
+    Saves lesion_seeds.csv and lesion_seeds.png in exp_dir. """
+    healthy, runs = {}, {}
     for run_dir in sorted(glob.glob(os.path.join(exp_dir, 'run_*'))): # Sorted by time stamp, so later runs overwrite
-        m = LESION_RUN.search(run_dir)
-        if m and os.path.exists(os.path.join(run_dir, 'metrics', 'lesion_vs_healthy.csv')):
+        if not os.path.exists(os.path.join(run_dir, 'metrics', 'baseline_rates.csv')):
+            continue # Unfinished
+        if m := LESION_RUN.search(run_dir):
             runs[float(m[1]), int(m[2])] = run_dir
+        elif m := HEALTHY_RUN.search(run_dir):
+            healthy[int(m[1])] = run_dir
+    runs = {k: d for k, d in runs.items() if k[1] in healthy}
     if not runs:
-        sys.exit(f'No run_*_PVE_x<scale>_seed<s> with metrics/lesion_vs_healthy.csv in {exp_dir}')
+        sys.exit(f'No finished run_*_PVE_x<scale>_seed<s> with its run_*_healthy_seed<s> in {exp_dir}')
+    for (_, sd), d in runs.items():
+        lesion_vs_drive(healthy[sd], d, threshold)
     df = pd.concat(pd.read_csv(os.path.join(d, 'metrics', 'lesion_vs_healthy.csv')).assign(scale=sc, seed=sd)
                    for (sc, sd), d in runs.items())
     summary = lesion_effect(df, threshold, ('scale', 'seed', 'state', 'amp'))
