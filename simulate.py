@@ -10,9 +10,9 @@ set_device('cpp_standalone', build_on_run=False) # Brian2 generates the simulati
 # Default '-j' starts one compiler per file (~1200 here) at once and exhausts RAM; under Slurm, use the job's cores
 prefs.devices.cpp_standalone.extra_make_args_unix = [f"-j{os.environ.get('SLURM_CPUS_PER_TASK', 8)}"]
 defaultclock.dt = 0.1*ms # Time resolution of the simulation
-seed(net_dict['Seed']) # Brian2's seed also seeds the generated C++ code; np.random.seed alone does not
 @hydra.main(version_base=None, config_path='config', config_name='config.yaml')
 def main(cfg: DictConfig):
+    seed(cfg.seed) # Brian2's seed also seeds the generated C++ code; np.random.seed alone does not. Before create()
     t_sim = cfg.t_sim * ms # Simulation time - needs to be in ms in config file
     EXPERIMENT_PATH = os.environ.get('EXPERIMENT_PATH', 'runs') # Path of directory where experiments are saved
     run_dir, raster_plots_dir, spike_times_dir, metrics_dir = create_run_folder(EXPERIMENT_PATH, cfg.experiment_type)

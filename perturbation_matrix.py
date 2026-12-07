@@ -15,10 +15,10 @@ import shutil
 import hydra
 import numpy as np
 import pandas as pd
-from brian2 import get_device, ms, pA
+from brian2 import get_device, ms, pA, seed
 from omegaconf import DictConfig
 
-import simulate  # Sets up the C++ standalone device, time step and seed
+import simulate  # Sets up the C++ standalone device and time step
 import network_main
 from network_parameters import net_dict, neuron_dict, receptors_dict, eqs_dict, input_states
 from utils.utils import save_config, create_run_folder, setup_loggers
@@ -66,6 +66,7 @@ def conditions(cfg):
 def main(cfg: DictConfig):
     global NET, CFG
     CFG = cfg
+    seed(cfg.seed) # Network realisation (connectivity, initial values, Poisson input); before create()
     run_dir, _, _, metrics_dir = create_run_folder(os.environ.get('EXPERIMENT_PATH', 'runs'), cfg.experiment_type)
     save_config(cfg, run_dir)
     log = setup_loggers(run_dir)

@@ -30,8 +30,6 @@ L_6_sst = int(0.458333*proportion_inh*N_6) # Number of SST neurons in layer 6
 L_6_vip = int(0.083333*proportion_inh*N_6) # Number of VIP neurons in layer 6
 
 net_dict = {
-    # Simulation seed
-    'Seed': 55,
     # Names of the populations simulated
     'populations': ['L1VIP', 'L23E', 'L23PV', 'L23SST', 'L23VIP', 'L4E', 'L4PV', 'L4SST', 'L4VIP', 'L5E', 'L5PV', 'L5SST', 'L5VIP', 'L6E', 'L6PV', 'L6SST', 'L6VIP'],
     # Number of neurons in the populations simulated (same order as above)

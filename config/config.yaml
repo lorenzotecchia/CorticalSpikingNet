@@ -2,6 +2,8 @@ t_sim: 500 # Simulation time in ms
 
 synaptic_density: 1
 
+seed: 55 # Network realisation; changing it recompiles only main.cpp
+
 experiment_type: None
 
 input: # External input of a single run (simulate.py); changing it needs no recompiling
