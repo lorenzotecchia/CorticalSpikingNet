@@ -17,6 +17,9 @@ Over seeds: python plots.py --seeds <dir of the runs, e.g. runs/lesion_vs_drive>
 
 Usage for lesion experiments: python plots.py --stages <experiment dir, e.g. runs/E1> [warmup_ms, default 1000]
   -> stage_metrics.csv and stage_curves_<state>.png (rates and burst ratio vs disease stage, per lesion version)
+
+Gamma control, G sweep: python plots.py --gsweep <experiment dir, e.g. runs/G_sweep> [warmup_ms, default 1000]
+  -> gsweep_psd.csv, gsweep_peaks.csv and gsweep_<state>.png (E and PV rate spectra per layer, one curve per G)
 """
 import ast
 import csv
@@ -178,15 +181,19 @@ def cv_bars(spikes, t0, t1, out_dir):
     save(fig, out_dir, 'irregularity_cv.png')
 
 
+def rate_psd(spikes, pop, t0, t1):
+    """ Welch power spectrum of a population's mean rate, 1 ms bins. Returns f (Hz), power (Hz²/Hz) """
+    all_t = np.concatenate([t for t in spikes[pop].values()] or [np.array([])])
+    rate = np.histogram(all_t, np.arange(t0, t1 + 1, 1.0))[0] / SIZES[pop] * 1000 # Hz
+    return welch(rate - rate.mean(), fs=1000, nperseg=min(1024, len(rate)))
+
+
 def power_spectrum(spikes, t0, t1, out_dir):
     """ Power spectrum of each layer's excitatory population rate, 1 ms bins (S5 Fig) """
     fig, ax = plt.subplots(figsize=(5, 3.5))
-    bins = np.arange(t0, t1 + 1, 1.0)
     shades = ['#E9A0AA', '#D1495B', '#9E2A3A', '#5E1622'] # One red per layer, light to dark (L2/3 -> L6)
     for pop, c in zip(['L23E', 'L4E', 'L5E', 'L6E'], shades):
-        all_t = np.concatenate([t for t in spikes[pop].values()] or [np.array([])])
-        rate = np.histogram(all_t, bins)[0] / SIZES[pop] * 1000 # Hz
-        f, p = welch(rate - rate.mean(), fs=1000, nperseg=min(1024, len(rate)))
+        f, p = rate_psd(spikes, pop, t0, t1)
         ax.semilogy(f[1:], p[1:], color=c, lw=1.5, label=label(pop))
     ax.set_xlim(0, 150)
     ax.set_xlabel('Frequency (Hz)')
@@ -433,7 +440,54 @@ def lesion_vs_drive(healthy_dir, lesion_dir, threshold=20):
     return summary
 
 
+def g_sweep(exp_dir, warmup):
+    """ Gamma control (experiments/g_sweep.sh): rate spectra of E and PV in every layer for each global coupling G.
+    Saves gsweep_psd.csv, gsweep_peaks.csv and gsweep_<state>.png in exp_dir; returns the peaks table.
+    Peak = largest power in 20-100 Hz; ratio = peak power / median power in 20-100 Hz (about 1 when there is no bump). """
+    psd, peaks = [], []
+    for run_dir in sorted(glob.glob(os.path.join(exp_dir, 'run_*'))):
+        with open(os.path.join(run_dir, 'config.yaml')) as f:
+            cfg = yaml.safe_load(f)
+        spikes = load_spikes(run_dir)
+        g, state = cfg['global_g'], cfg['input']['state']
+        rates = neuron_rates(spikes, warmup, cfg['t_sim'])
+        for pop in [lay + kind for kind in ['E', 'PV'] for lay in ['L23', 'L4', 'L5', 'L6']]:
+            f, p = rate_psd(spikes, pop, warmup, cfg['t_sim'])
+            psd.append(pd.DataFrame(dict(G=g, state=state, pop=pop, f=f, power=p)))
+            band, gamma = (f >= 20) & (f <= 100), (f >= 30) & (f <= 60)
+            i = np.argmax(p[band])
+            peaks.append(dict(G=g, state=state, pop=pop, rate=rates[pop].mean(),
+                              peak_f=f[band][i], ratio=p[band][i] / np.median(p[band]),
+                              gamma_power=p[gamma].sum() * (f[1] - f[0])))
+    psd, peaks = pd.concat(psd), pd.DataFrame(peaks).sort_values(['state', 'pop', 'G'])
+    psd.to_csv(os.path.join(exp_dir, 'gsweep_psd.csv'), index=False)
+    peaks.to_csv(os.path.join(exp_dir, 'gsweep_peaks.csv'), index=False)
+    gs = sorted(set(psd.G))
+    colors = dict(zip(gs, plt.cm.viridis(np.linspace(0, 0.9, len(gs)))))
+    for state, d in psd.groupby('state'):
+        fig, axes = plt.subplots(2, 4, figsize=(11, 5), sharex=True)
+        for row, kind in enumerate(['E', 'PV']):
+            for col, lay in enumerate(['L23', 'L4', 'L5', 'L6']):
+                ax = axes[row, col]
+                for g, dg in d[d['pop'] == lay + kind].groupby('G'):
+                    ax.semilogy(dg.f[1:], dg.power[1:], color=colors[g], lw=1, label=f'G={g:g}')
+                ax.set_title(label(lay + kind), fontsize=8)
+                ax.set_xlim(0, 150)
+                ax.grid(color=GRID, lw=0.6)
+        for ax in axes[-1]:
+            ax.set_xlabel('Frequency (Hz)')
+        for ax in axes[:, 0]:
+            ax.set_ylabel('Power (Hz²/Hz)')
+        axes[0, -1].legend(frameon=False, fontsize=7)
+        fig.suptitle(f'{state} state: population-rate spectra vs global coupling G')
+        fig.tight_layout()
+        save(fig, exp_dir, f'gsweep_{state}.png')
+    return peaks
+
+
 def main():
+    if sys.argv[1] == '--gsweep': # python plots.py --gsweep <experiment dir, e.g. runs/G_sweep> [warmup_ms]
+        return print(g_sweep(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1000.).to_string(index=False))
     if sys.argv[1] == '--lesion': # python plots.py --lesion <healthy sweep run> <lesioned sweep run>
         return print(lesion_vs_drive(sys.argv[2], sys.argv[3]).to_string(index=False))
     if sys.argv[1] == '--seeds': # python plots.py --seeds <experiment dir, e.g. runs/lesion_vs_drive>

@@ -75,8 +75,6 @@ net_dict = {
                 [0., 0., 0., 0., 0., 0., 0., 0., 0., 2.5, 1.19, 0.4, 0.18, 3.8, 1.19, 0.4, 0.18], # L6PV
                 [0., 0., 0., 0., 0., 0., 0., 0., 0., 0.52, 0.41, 0.4, 0.33, 0.52, 0.41, 0.4, 0.33], # L6SST
                 [0., 0., 0., 0., 0., 0., 0., 0., 0., 1.31, 0.41, 0.52, 0.37, 1.31, 0.41, 0.52, 0.37]]), # L6VIP    
-    # Factor to multiply the weight of the connections globally
-    'global_g' : 5.,
     # Probablity of AMPA projections from excitatory is 0.8 of total probability of connection
     'proportion_AMPA': 0.8,
     # Probablity of NMDA projections from excitatory is 0.2 of total probability of connection

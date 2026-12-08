@@ -212,7 +212,7 @@ class Network_main:
                 for model, on_pre, fraction, synapse_list in receptors:
                     S = Synapses(source_pop, target_pop, model=model, on_pre=on_pre, method='euler')
                     S.connect(condition='i != j' if m == n else None, p=fraction*p) # i != j prevents auto-synapses
-                    S.w = self.net_dict['global_g']*strength/(self.net_dict['num_neurons'][m]*fraction*p) # Eq. 11 of Moreni et al. (2025)
+                    S.w = cfg.global_g*strength/(self.net_dict['num_neurons'][m]*fraction*p) # Eq. 11 of Moreni et al. (2025)
                     S.delay = self.net_dict['delay']
                     synapse_list.append(S)
         self.log.info('Synapse objects: %s AMPA, %s NMDA, %s GABA', len(self.S_ampa), len(self.S_nmda), len(self.S_gaba))

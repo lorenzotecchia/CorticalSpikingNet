@@ -2,6 +2,8 @@ t_sim: 500 # Simulation time in ms
 
 synaptic_density: 1
 
+global_g: 5 # G of Eq. 11 (mV^-1), scales every recurrent weight; compiled in, so changing it rebuilds
+
 seed: 55 # Network realisation; changing it recompiles only main.cpp
 
 experiment_type: None
