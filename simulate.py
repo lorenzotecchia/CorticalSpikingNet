@@ -22,7 +22,7 @@ def main(cfg: DictConfig):
     net = network_main.Network_main(net_dict, neuron_dict, receptors_dict, eqs_dict, log)
     net.create()
     net.connect(cfg)
-    net.build(t_sim)
+    net.build(t_sim, os.environ.get('BUILD_DIR', 'standalone_build')) # BUILD_DIR: one per concurrent run, e.g. node-local disk on Slurm
     net.run_with_input('results', cfg.input.state, cfg.input.pert, cfg.input.t_state*ms, cfg.input.t_pert*ms)
     net.plot_spikes(raster_plots_dir)
     net.firing_rates(t_sim, metrics_dir)
