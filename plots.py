@@ -34,7 +34,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import yaml
-from matplotlib.colors import ListedColormap
+from matplotlib.colors import ListedColormap, LogNorm
 from matplotlib.patches import Patch
 from scipy.signal import welch
 
@@ -499,15 +499,14 @@ def g_sweep(exp_dir, warmup):
     psd, peaks = pd.concat(psd), pd.DataFrame(peaks).sort_values(['state', 'pop', 'G'])
     psd.to_csv(os.path.join(exp_dir, 'gsweep_psd.csv'), index=False)
     peaks.to_csv(os.path.join(exp_dir, 'gsweep_peaks.csv'), index=False)
-    gs = sorted(set(psd.G))
-    colors = dict(zip(gs, plt.cm.viridis(np.linspace(0, 0.9, len(gs)))))
+    norm = LogNorm(psd.G.min(), psd.G.max()) # Log scale: the G runs are dense at low G, sparse at high G
     for state, d in psd.groupby('state'):
         fig, axes = plt.subplots(2, 4, figsize=(11, 5), sharex=True)
         for row, kind in enumerate(['E', 'PV']):
             for col, lay in enumerate(['L23', 'L4', 'L5', 'L6']):
                 ax = axes[row, col]
                 for g, dg in d[d['pop'] == lay + kind].groupby('G'):
-                    ax.semilogy(dg.f[1:], dg.power[1:], color=colors[g], lw=1, label=f'G={g:g}')
+                    ax.semilogy(dg.f[1:], dg.power[1:], color=plt.cm.viridis(norm(g)), lw=1)
                 ax.set_title(label(lay + kind), fontsize=8)
                 ax.set_xlim(0, 150)
                 ax.grid(color=GRID, lw=0.6)
@@ -515,9 +514,12 @@ def g_sweep(exp_dir, warmup):
             ax.set_xlabel('Frequency (Hz)')
         for ax in axes[:, 0]:
             ax.set_ylabel('Power (Hz²/Hz)')
-        axes[0, -1].legend(frameon=False, fontsize=7)
         fig.suptitle(f'{state} state: population-rate spectra vs global coupling G')
         fig.tight_layout()
+        cb = fig.colorbar(plt.cm.ScalarMappable(norm, 'viridis'), ax=axes, label='Global coupling G', fraction=0.03)
+        cb.set_ticks([t for t in (5, 10, 15, 20, 30, 50, 100) if norm.vmin <= t <= norm.vmax])
+        cb.ax.minorticks_off()
+        cb.ax.yaxis.set_major_formatter('{x:g}')
         save(fig, exp_dir, f'gsweep_{state}.png')
     fig, axes = plt.subplots(2, 4, figsize=(11, 5), sharex=True) # Gamma detector vs G: where it leaves 1, gamma starts
     for row, kind in enumerate(['E', 'PV']):
@@ -544,14 +546,17 @@ def main():
     if sys.argv[1] == '--gsweep': # python plots.py --gsweep <experiment dir, e.g. runs/G_sweep> [warmup_ms]
         peaks = g_sweep(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1000.)
         print(peaks.to_string(index=False))
-        for state, d in peaks.groupby('state'): # Where to refine: between the last G without gamma and the first with it
-            hit = d[d.gamma] # sync_peak is calibrated on 9 s windows (10 s runs); shorter runs are noisier
+        for state, d in peaks.groupby('state'): # Onset: first G where a population keeps gamma at the next G run too
+            held = d.gamma & d.groupby('pop').gamma.shift(-1, fill_value=False) # sync_peak flickers near threshold
+            hit = d[held] # sync_peak is calibrated on 9 s windows (10 s runs); shorter runs are noisier
             if not len(hit):
-                print(f'{state}: no gamma up to G = {d.G.max():g}; probe higher G')
+                print(f'{state}: no gamma held over two G values in a row up to G = {d.G.max():g}; probe higher G')
                 continue
             first, lower = hit.G.min(), d.G[d.G < hit.G.min()]
             pops = ', '.join(sorted(set(hit[hit.G == first]['pop'])))
-            print(f'{state}: gamma from G = {first:g} in {pops}; ' +
+            n = hit.groupby('G')['pop'].nunique()
+            two = f'; in 2+ populations from G = {n[n >= 2].index.min():g}' if (n >= 2).any() else ''
+            print(f'{state}: gamma from G = {first:g} in {pops} (and at the next G){two}; ' +
                   (f'refine G in ({lower.max():g}, {first:g})' if len(lower) else 'already at the lowest G run: probe lower G'))
         return
     if sys.argv[1] == '--lesion': # python plots.py --lesion <healthy sweep run> <lesioned sweep run>
