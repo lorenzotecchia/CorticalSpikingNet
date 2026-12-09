@@ -7,8 +7,7 @@ runs
 Data
 *.txt
 
-standalone_build
-standalone_build_sweep
+standalone_build*
 
 # Claude Code context (local only)
 CLAUDE.md

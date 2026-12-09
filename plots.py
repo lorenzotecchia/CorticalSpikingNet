@@ -18,7 +18,10 @@ Over seeds: python plots.py --seeds <dir of the runs, e.g. runs/lesion_vs_drive>
 Usage for lesion experiments: python plots.py --stages <experiment dir, e.g. runs/E1> [warmup_ms, default 1000]
   -> stage_metrics.csv and stage_curves_<state>.png (rates and burst ratio vs disease stage, per lesion version)
 
-Gamma control, G sweep: python plots.py --gsweep <experiment dir, e.g. runs/G_sweep> [warmup_ms, default 1000]
+Thalamic alpha loop: python plots.py --alpha <experiment dir, e.g. runs/alpha> [warmup_ms, default 1000]
+  -> alpha_peaks.csv and alpha_sync.png (2-15 Hz synchrony peaks of TC, TRN, L4E, L6E in runs with the thalamus on)
+
+Gamma control, G sweep: python plots.py --gsweep <experiment dir, e.g. runs/G_sweep> [warmup_ms, default 1000] [G to highlight]
   -> gsweep_psd.csv, gsweep_peaks.csv and gsweep_<state>.png (E and PV rate spectra per layer, one curve per G)
 """
 import ast
@@ -38,10 +41,11 @@ from matplotlib.colors import ListedColormap, LogNorm
 from matplotlib.patches import Patch
 from scipy.signal import welch
 
-from network_parameters import net_dict
+from network_parameters import net_dict, thal_dict
 
 POPS = net_dict['populations']
-SIZES = dict(zip(POPS, net_dict['num_neurons']))
+THAL_POPS = thal_dict['populations'] # Only in runs with the thalamus on
+SIZES = dict(zip(POPS, net_dict['num_neurons'])) | dict(zip(THAL_POPS, thal_dict['num_neurons']))
 # Paper colour code per cell type (orange darkened so all four stay distinguishable, also for colour-blind readers)
 TYPE_COLOR = {'E': '#D1495B', 'PV': '#4C72B0', 'SST': '#2E933C', 'VIP': '#E59D25'}
 LAYERS = ['L1', 'L23', 'L4', 'L5', 'L6']
@@ -70,9 +74,9 @@ def label(pop):
 
 
 def load_spikes(run_dir):
-    """ {population: {neuron index: array of spike times in ms}} """
+    """ {population: {neuron index: array of spike times in ms}}, with TC and TRN when the run has them """
     spikes = {}
-    for pop in POPS:
+    for pop in POPS + [p for p in THAL_POPS if os.path.exists(os.path.join(run_dir, 'spike_times', f'{p}.csv'))]:
         with open(os.path.join(run_dir, 'spike_times', f'{pop}.csv')) as f:
             spikes[pop] = {int(i): np.array(ast.literal_eval(t)) for i, t in csv.reader(f)}
     return spikes
@@ -181,14 +185,14 @@ def cv_bars(spikes, t0, t1, out_dir):
     save(fig, out_dir, 'irregularity_cv.png')
 
 
-def rate_psd(spikes, pop, t0, t1):
+def rate_psd(spikes, pop, t0, t1, nperseg=1024):
     """ Welch power spectrum of a population's mean rate, 1 ms bins. Returns f (Hz), power (Hz²/Hz) """
     all_t = np.concatenate([t for t in spikes[pop].values()] or [np.array([])])
     rate = np.histogram(all_t, np.arange(t0, t1 + 1, 1.0))[0] / SIZES[pop] * 1000 # Hz
-    return welch(rate - rate.mean(), fs=1000, nperseg=min(1024, len(rate)))
+    return welch(rate - rate.mean(), fs=1000, nperseg=min(nperseg, len(rate)))
 
 
-def sync_spectrum(spikes, pop, t0, t1):
+def sync_spectrum(spikes, pop, t0, t1, nperseg=1024):
     """ Population-rate PSD divided by the PSD the same cells would give if they fired independently (mean single-cell
     PSD / N). About 1 at every frequency for independent cells, even regular ones; above 1 where the cells oscillate
     together. Returns f (Hz), ratio """
@@ -196,13 +200,13 @@ def sync_spectrum(spikes, pop, t0, t1):
     trains = np.zeros((n, len(bins) - 1))
     for i, t in spikes[pop].items():
         trains[i] = np.histogram(t, bins)[0] * 1000. # Hz; neurons without spikes stay 0
-    f, p_cells = welch(trains - trains.mean(1, keepdims=True), fs=1000, nperseg=min(1024, trains.shape[1]), axis=-1)
-    _, p_pop = rate_psd(spikes, pop, t0, t1)
+    f, p_cells = welch(trains - trains.mean(1, keepdims=True), fs=1000, nperseg=min(nperseg, trains.shape[1]), axis=-1)
+    _, p_pop = rate_psd(spikes, pop, t0, t1, nperseg)
     with np.errstate(invalid='ignore', divide='ignore'): # A silent population gives 0/0
         return f, p_pop / (p_cells.mean(0) / n)
 
 
-def sync_peak(f, sync):
+def sync_peak(f, sync, f_band=(15, 100), smooth=5):
     """ Gamma detector of --gsweep on a sync_spectrum: smooth over 5 bins (~5 Hz; gamma bumps are wider, bin noise is
     not), take the peak in 15-100 Hz (gamma in this column spans 15-60 Hz: Moreni, Zou et al. 2025, Fig 5B).
     Returns peak, its frequency, contrast = peak / median in the band, and gamma = peak > 2 and contrast > 2.
@@ -210,10 +214,20 @@ def sync_peak(f, sync):
     (synchronous but no rhythm) ~5 and ~1.5, a weak 40 Hz rhythm (15% modulation) ~7 and ~7. """
     if not np.isfinite(sync).all(): # Silent population
         return np.nan, np.nan, np.nan, False
-    s, band = np.convolve(sync, np.ones(5) / 5, 'same'), (f >= 15) & (f <= 100)
+    s, band = np.convolve(sync, np.ones(smooth) / smooth, 'same'), (f >= f_band[0]) & (f <= f_band[1])
     j = np.argmax(s[band])
     peak, contrast = s[band][j], s[band][j] / np.median(s[band])
     return peak, f[band][j], contrast, bool(peak > 2 and contrast > 2)
+
+
+def slow_peak(f, sync):
+    """ Alpha-like detector of --alpha: sync_peak in 2-15 Hz on 2048 ms Welch segments (0.49 Hz bins), smoothed over 5 bins
+    (~2.4 Hz). Returns peak, its frequency, contrast and found = peak > 2 and contrast > 2; NaN, False when silent.
+    Calibrated on 10 s windows (tests/test_slow_sync.py), 12 draws each: independent cells reach peak <= 1.7 and
+    contrast <= 1.9, shared broadband input (synchronous, no rhythm) peak up to ~5 but contrast <= 1.8; a 5 Hz rhythm
+    with 15% modulation gives >= 10 and >= 10, a 10 Hz one with 10% >= 5.8. Smoothing over 3 bins let noise contrast
+    reach 2.0, the threshold. """
+    return sync_peak(f, sync, (2, 15), 5)
 
 
 def power_spectrum(spikes, t0, t1, out_dir):
@@ -468,7 +482,7 @@ def lesion_vs_drive(healthy_dir, lesion_dir, threshold=20):
     return summary
 
 
-def g_sweep(exp_dir, warmup):
+def g_sweep(exp_dir, warmup, highlight=None):
     """ Gamma control (experiments/g_sweep.sh): rate spectra of E and PV in every layer for each global coupling G.
     Saves gsweep_psd.csv, gsweep_peaks.csv, gsweep_<state>.png and gsweep_sync.png in exp_dir; returns the peaks table.
     Band 15-100 Hz (gamma in this column spans 15-60 Hz with FF input: Moreni, Zou et al. 2025, Fig 5B).
@@ -506,7 +520,10 @@ def g_sweep(exp_dir, warmup):
             for col, lay in enumerate(['L23', 'L4', 'L5', 'L6']):
                 ax = axes[row, col]
                 for g, dg in d[d['pop'] == lay + kind].groupby('G'):
-                    ax.semilogy(dg.f[1:], dg.power[1:], color=plt.cm.viridis(norm(g)), lw=1)
+                    dg = dg.groupby('f', as_index=False).power.mean() # A G run twice: one curve, the mean
+                    hl = highlight is None or g == highlight # The chosen G opaque and on top, the others faded
+                    ax.semilogy(dg.f[1:], dg.power[1:], color=plt.cm.viridis(norm(g)), lw=1.6 if g == highlight else 1,
+                                alpha=1 if hl else 0.25, zorder=3 if g == highlight else 2)
                 ax.set_title(label(lay + kind), fontsize=8)
                 ax.set_xlim(0, 150)
                 ax.grid(color=GRID, lw=0.6)
@@ -514,7 +531,8 @@ def g_sweep(exp_dir, warmup):
             ax.set_xlabel('Frequency (Hz)')
         for ax in axes[:, 0]:
             ax.set_ylabel('Power (Hz²/Hz)')
-        fig.suptitle(f'{state} state: population-rate spectra vs global coupling G')
+        fig.suptitle(f'{state} state: population-rate spectra vs global coupling G' +
+                     (f' (bold: chosen G = {highlight:g})' if highlight is not None else ''))
         fig.tight_layout()
         cb = fig.colorbar(plt.cm.ScalarMappable(norm, 'viridis'), ax=axes, label='Global coupling G', fraction=0.03)
         cb.set_ticks([t for t in (5, 10, 15, 20, 30, 50, 100) if norm.vmin <= t <= norm.vmax])
@@ -527,8 +545,11 @@ def g_sweep(exp_dir, warmup):
             ax = axes[row, col]
             for state, d in peaks[peaks['pop'] == lay + kind].groupby('state'):
                 d = d.groupby('G').mean(numeric_only=True).reset_index() # Mean over seeds, if a G was run twice
+                d = d[d.rate >= 0.1] # Near-silent: a handful of active cells, so sync ~1 says nothing
                 ax.plot(d.G, d.sync, 'o-', ms=3, label=state)
             ax.axhline(1, color=MUTED, lw=0.8, ls='--')
+            if highlight is not None:
+                ax.axvline(highlight, color=MUTED, lw=0.8, ls=':')
             ax.set_title(label(lay + kind), fontsize=8)
             ax.grid(color=GRID, lw=0.6)
     for ax in axes[-1]:
@@ -536,17 +557,72 @@ def g_sweep(exp_dir, warmup):
     for ax in axes[:, 0]:
         ax.set_ylabel('Synchrony peak, 15-100 Hz')
     axes[0, -1].legend(frameon=False, fontsize=7)
-    fig.suptitle('Gamma detector: population vs independent-cell power (1 = no synchrony)')
+    fig.suptitle('Gamma detector: population vs independent-cell power (1 = no synchrony; rates < 0.1 Hz left out)' +
+                 (f'\ndotted: chosen G = {highlight:g}' if highlight is not None else ''))
     fig.tight_layout()
     save(fig, exp_dir, 'gsweep_sync.png')
     return peaks
 
 
+def alpha_scan(exp_dir, warmup):
+    """ Thalamic alpha loop (experiments/alpha_loop.sh): slow_peak and burst ratio of TC, TRN, L4E and L6E in every run
+    with the thalamus on; the settings come from each run's config.yaml. Runs without the thalamus are skipped.
+    Saves alpha_peaks.csv and alpha_sync.png (synchrony spectra, 0-20 Hz) in exp_dir; returns the peaks table. """
+    keys = ['g_T', 'ct_gain', 'tc_delay', 'ct_delay', 'w_trn', 'w_ret', 'w_ct', 'r_base', 'r_state']
+    rows, curves = [], []
+    for run_dir in sorted(glob.glob(os.path.join(exp_dir, 'run_*'))):
+        if not os.path.exists(os.path.join(run_dir, 'config.yaml')): # thal_sweep.py writes it once the run is done
+            print(f'skipping {run_dir}: no config.yaml (still running, or the run failed)')
+            continue
+        with open(os.path.join(run_dir, 'config.yaml')) as f:
+            cfg = yaml.safe_load(f)
+        th = cfg.get('thalamus') or {}
+        if not th.get('enabled'): # Old run folders have no thalamus block
+            continue
+        if not all(os.path.exists(os.path.join(run_dir, 'spike_times', f'{p}.csv')) for p in POPS + THAL_POPS):
+            print(f'skipping {run_dir}: no spike data (still running, or the run failed)')
+            continue
+        spikes = load_spikes(run_dir)
+        rates = neuron_rates(spikes, warmup, cfg['t_sim'])
+        for pop in THAL_POPS + ['L4E', 'L6E']:
+            f, sync = sync_spectrum(spikes, pop, warmup, cfg['t_sim'], nperseg=2048)
+            peak, f_peak, contrast, found = slow_peak(f, sync)
+            rows.append(dict({k: th.get(k) for k in keys}, run=cfg['experiment_type'], state=cfg['input']['state'], pop=pop,
+                             rate=rates[pop].mean(), peak=peak, f_peak=f_peak,
+                             contrast=contrast, found=found, burst=burst_ratio(spikes[pop], warmup, cfg['t_sim'])))
+            curves.append((pop, found, f, sync))
+    peaks = pd.DataFrame(rows, columns=keys + ['run', 'state', 'pop', 'rate', 'peak', 'f_peak', 'contrast', 'found',
+                                               'burst'])
+    peaks.to_csv(os.path.join(exp_dir, 'alpha_peaks.csv'), index=False)
+    if curves:
+        fig, axes = plt.subplots(1, 4, figsize=(11, 3), sharex=True)
+        for ax, pop in zip(axes, THAL_POPS + ['L4E', 'L6E']):
+            for p, found, f, sync in curves:
+                if p == pop:
+                    ax.plot(f, sync, color=INK if found else MUTED, lw=1.2 if found else 0.6, alpha=1 if found else 0.4,
+                            zorder=3 if found else 2)
+            ax.axhline(1, color=MUTED, lw=0.8, ls='--')
+            ax.axvspan(2, 15, color=GRID, alpha=0.35, lw=0, zorder=0) # Detector band
+            ax.set_xlim(0, 20)
+            ax.set_title(label(pop), fontsize=8)
+            ax.set_xlabel('Frequency (Hz)')
+            ax.grid(color=GRID, lw=0.6)
+        axes[0].set_ylabel('Synchrony (1 = independent cells)')
+        axes[-1].legend(handles=[Patch(color=INK, label='peak found (2-15 Hz)'), Patch(color=MUTED, label='no peak')],
+                        frameon=False, fontsize=7)
+        fig.suptitle('Thalamic loop: synchrony spectra, one line per run')
+        fig.tight_layout()
+        save(fig, exp_dir, 'alpha_sync.png')
+    return peaks
+
+
 def main():
     if sys.argv[1] == '--gsweep': # python plots.py --gsweep <experiment dir, e.g. runs/G_sweep> [warmup_ms]
-        peaks = g_sweep(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1000.)
+        peaks = g_sweep(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1000.,
+                        float(sys.argv[4]) if len(sys.argv) > 4 else None)
         print(peaks.to_string(index=False))
         for state, d in peaks.groupby('state'): # Onset: first G where a population keeps gamma at the next G run too
+            d = d.groupby(['pop', 'G'], as_index=False).gamma.all() # A G run twice counts once, gamma only if in every run
             held = d.gamma & d.groupby('pop').gamma.shift(-1, fill_value=False) # sync_peak flickers near threshold
             hit = d[held] # sync_peak is calibrated on 9 s windows (10 s runs); shorter runs are noisier
             if not len(hit):
@@ -559,6 +635,8 @@ def main():
             print(f'{state}: gamma from G = {first:g} in {pops} (and at the next G){two}; ' +
                   (f'refine G in ({lower.max():g}, {first:g})' if len(lower) else 'already at the lowest G run: probe lower G'))
         return
+    if sys.argv[1] == '--alpha': # python plots.py --alpha <experiment dir, e.g. runs/alpha> [warmup_ms]
+        return print(alpha_scan(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1000.).to_string(index=False))
     if sys.argv[1] == '--lesion': # python plots.py --lesion <healthy sweep run> <lesioned sweep run>
         return print(lesion_vs_drive(sys.argv[2], sys.argv[3]).to_string(index=False))
     if sys.argv[1] == '--seeds': # python plots.py --seeds <experiment dir, e.g. runs/lesion_vs_drive>

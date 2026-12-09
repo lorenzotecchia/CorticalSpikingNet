@@ -7,7 +7,7 @@ import os
 import csv
 import pandas as pd
 import re
-from network_parameters import input_states
+from network_parameters import input_states, thal_dict, eqs_dict
 
 
 def abeta_damage(stage):
@@ -29,6 +29,20 @@ def lesion_scale(target, source, lesion):
                 and t_layer in r.get('target_layers', [t_layer])):
             scale *= 1 - (1 - r['final_scale'])*abeta_damage(lesion['stage'])
     return scale
+
+
+def ifb_group(name, n):
+    """ n IFB thalamic cells (Smith & Sherman 2002) of population name, 'TC' or 'TRN', at rest. """
+    ns = {k: thal_dict[k] for k in ('C_m', 'g_L', 'V_L', 'V_theta', 'V_reset', 'V_T', 'tau_h_minus', 'tau_h_plus',
+                                    'E_e', 'E_i', 'tau_e', 'tau_i')}
+    group = NeuronGroup(n, eqs_dict['eqs_ifb'], threshold='v > V_theta', reset='v = V_reset',
+                        refractory=thal_dict['tau_ref'], method='euler', namespace=ns)
+    group.v = thal_dict['V_L']
+    group.h = thal_dict['h_0'][name]
+    group.V_h = thal_dict['V_h'][name]
+    group.g_T = thal_dict['g_T']
+    group.ct_gain = 1
+    return group
 
 
 class Network_main:
@@ -58,6 +72,8 @@ class Network_main:
         self.log.info('Number of populations: %s', self.num_pops)
         self.num_neurons = self.net_dict['num_neurons'] # Number of neurons
         self.log.info(self.net_dict['num_neurons'])
+        self.thal_cfg = None # The config's thalamus block when the thalamic module is on
+        self.thal_groups, self.thal_mon, self.thal_objects = {}, {}, [] # Kept apart from the 17 cortical populations
 
     def create(self):
         """ Creates network populations and input.
@@ -79,6 +95,8 @@ class Network_main:
         self.__connect_poisson_bg_input()
         self.__connect_neuronal_populations(cfg)
         self.__connect_recording_devices()
+        if cfg.get('thalamus', {}).get('enabled'): # Old configs have no thalamus block: off
+            self.__add_thalamus(cfg)
 
     def build(self, t_sim, directory='standalone_build'):
         """ Compiles the network into a C++ program that simulates t_sim, in `directory`.
@@ -90,7 +108,7 @@ class Network_main:
         self.log.info('Building')
         self.log.info('-----------------------------')
         self.net_run = Network(self.spike_mon, self.pops, self.Poisson_groups, self.S_Poisson,
-                                self.S_ampa, self.S_gaba, self.S_nmda) # Every object must be listed here to be simulated
+                                self.S_ampa, self.S_gaba, self.S_nmda, self.thal_objects) # Every object must be listed here to be simulated
         self.net_run.run(t_sim) # With build_on_run=False this only records the run; nothing is simulated yet
         device.build(directory=directory, run=False)
         self.log.info('Finished building')
@@ -126,6 +144,15 @@ class Network_main:
                 run_args[pop.I_state] = I_state
             if name == pert_pop:
                 run_args[pop.I_pert] = self.net_dict['pert_amp'] if pert_amp is None else pert_amp
+        if self.thal_cfg is not None:
+            th = self.thal_cfg
+            run_args.update({self.retina.r_base: th.r_base*Hz, self.retina.r_state: th.r_state*Hz,
+                             self.retina.t_state: t_state}) # Thalamic FF starts with the cortical state input
+            for group in self.thal_groups.values():
+                run_args.update({group.g_T: th.g_T*nS, group.ct_gain: th.ct_gain})
+            for key, syns in self.thal_w.items():
+                run_args.update({S.w: th[key] for S in syns})
+            run_args.update({S.w: self.__tc_weight(target) for target, S in self.tc_syn.items()})
         self.log.info('Running: state %s, perturbation %s', state, pert_pop)
         device.run(results_directory=results_dir, run_args=run_args, with_output=False)
 
@@ -234,6 +261,48 @@ class Network_main:
             self.S_Poisson.append(S_Poisson)
             self.S_Poisson[n].connect(j='i') # Connects Poisson one-to-one
 
+    def __add_thalamus(self, cfg):
+        """ Thalamic module (plans/thalamic_alpha_design.md, section 5): one Poisson retinal input per TC cell,
+        TC -> TRN, TRN -> TC and TRN -> TRN with Destexhe's (2009) conductance quanta in nS and no delays; the loop:
+        TC -> L4E/L4PV/L6E/L6PV (AMPA, Eq. 11 weights, tc_delay) and L6E -> TC/TRN (s_ct, w_ct, ct_delay). """
+        self.log.info('Adding the thalamus')
+        th = self.thal_cfg = cfg.thalamus
+        self.thal_groups = {name: ifb_group(name, n) for name, n in zip(thal_dict['populations'], thal_dict['num_neurons'])}
+        tc, trn = self.thal_groups.values()
+        # Retina: rates are shared variables, set per run, so thalamic states need no rebuild
+        self.retina = NeuronGroup(len(tc), '''r_base : Hz (shared)
+                                               r_state : Hz (shared)
+                                               t_state : second (shared)''',
+                                  threshold='rand() < (r_base + r_state*int(t >= t_state))*dt')
+
+        def synapses(source, target, var, w, delay=0, **connect):
+            S = Synapses(source, target, 'w : 1', on_pre=f'{var}_post += w')
+            S.connect(**connect)
+            S.w = w
+            S.delay = delay*ms
+            return S
+        pop = dict(zip(self.net_dict['populations'], self.pops))
+        self.global_g = cfg.global_g
+        # Weights are set again per run (run_args), so only the delays need a rebuild: Brian2 fills the spike queues
+        # with the delays before it applies run_args
+        intra = [synapses(self.retina, tc, 's_e', th.w_ret, j='i'),
+                 synapses(tc, trn, 's_e', thal_dict['g_e'], p=thal_dict['p_TC_TRN']),
+                 synapses(trn, tc, 's_i', th.w_trn, p=thal_dict['p_TRN_TC']),
+                 synapses(trn, trn, 's_i', th.w_trn, condition='i != j', p=thal_dict['p_TRN_TRN'])]
+        # TC -> cortex; not lesioned: lesion_scale only knows cortical sources
+        self.tc_syn = {target: synapses(tc, pop[target], 's_ampa', self.__tc_weight(target), th.tc_delay, p=p)
+                       for target, p in thal_dict['p_TC_cortex'].items()}
+        ct = [synapses(pop['L6E'], target, 's_ct', th.w_ct, th.ct_delay, p=thal_dict['p_CT']) for target in (tc, trn)]
+        self.thal_w = {'w_ret': intra[:1], 'w_trn': intra[2:], 'w_ct': ct}
+        self.thal_syn = intra + list(self.tc_syn.values()) + ct
+        self.thal_mon = {name: SpikeMonitor(group) for name, group in self.thal_groups.items()}
+        self.thal_objects = [*self.thal_groups.values(), self.retina, *self.thal_syn, *self.thal_mon.values()]
+
+    def __tc_weight(self, target):
+        """ Weight of TC -> target from Eq. 11 with the current tc_strength; AMPA only (fraction 1) """
+        p = thal_dict['p_TC_cortex'][target]
+        return self.global_g*self.thal_cfg.tc_strength[target]/(thal_dict['num_neurons'][0]*p)
+
     def __connect_recording_devices(self):
         """ Creates the spike/voltage recording devices for each population.
 
@@ -277,6 +346,10 @@ class Network_main:
 
             new_row = [self.net_dict['populations'][i], f'{mean_rate:.2f}']
             avg_firing_rates.loc[len(avg_firing_rates)] = new_row
+        for name, mon in self.thal_mon.items():
+            mean_rate = mon.num_spikes/(len(mon.source)*t_sim)
+            self.log.info(f'Mean rate of population {name}: {mean_rate:.2f} Hz')
+            avg_firing_rates.loc[len(avg_firing_rates)] = [name, f'{mean_rate:.2f}']
         avg_firing_rates.to_csv(avg_firing_rates_path, index=False)
         self.log.info('Total spikes: %s', sum(mon.num_spikes for mon in self.spike_mon))
 
@@ -287,8 +360,9 @@ class Network_main:
             a list containing the spike times (in ms) of that neuron.
             Saves them in a folder called Spike_times of the current run.
         """
-        for n in range(self.num_pops):
-            with open(f"{spike_times_dir}/{self.net_dict['populations'][n]}.csv", 'w') as csv_file:
+        monitors = dict(zip(self.net_dict['populations'], self.spike_mon)) | self.thal_mon
+        for name, mon in monitors.items():
+            with open(f"{spike_times_dir}/{name}.csv", 'w') as csv_file:
                 writer = csv.writer(csv_file)
-                for neuron, times in self.spike_mon[n].spike_trains().items():
+                for neuron, times in mon.spike_trains().items():
                     writer.writerow([neuron, np.round(times/ms, 1).tolist()]) # Spike times in ms, as plain floats

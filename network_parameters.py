@@ -241,3 +241,35 @@ eqs_dict = {
 
         ''')
 }
+# Thalamic module (plans/thalamic_alpha_design.md, section 5): a first-order nucleus of relay (TC) and reticular (TRN)
+# cells. IFB neuron of Smith & Sherman (2002, Table 1), per-cm2 values times a membrane area of 2e-4 cm2 (Destexhe 2009)
+thal_dict = {
+    'populations': ['TC', 'TRN'],
+    'num_neurons': [250, 250], # Thalamus = 1/10 of the cortex, equal TC and TRN numbers (Destexhe 2009)
+    'C_m': 400*pF, 'g_L': 7*nS, 'V_L': -65*mV, 'V_theta': -45*mV, 'V_reset': -50*mV, 'tau_ref': 4*ms,
+    'g_T': 40*nS, 'V_T': 120*mV, 'tau_h_minus': 20*ms, 'tau_h_plus': 100*ms,
+    'V_h': {'TC': -70*mV, 'TRN': -60*mV}, # TC rests above V_h (T-current inactivated), TRN below (available)
+    'h_0': {'TC': 0., 'TRN': 1.}, # h at rest (V_L = -65 mV)
+    # Thalamic synapses (Destexhe 2009): conductance quanta in nS, current nS*s*(v - E)
+    'E_e': 0*mV, 'E_i': -80*mV, 'tau_e': 5*ms, 'tau_i': 10*ms,
+    'g_e': 6., # nS, TC -> TRN quantum
+    # Connection probabilities: intrathalamic and L6E -> thalamus from Destexhe 2009 (K = 2, 8, 8 at 250 cells),
+    # TC -> cortex from Potjans & Diesmann 2014 (inhibitory targets mapped to PV)
+    'p_TC_TRN': 0.008, 'p_TRN_TC': 0.032, 'p_TRN_TRN': 0.032, 'p_CT': 0.02,
+    'p_TC_cortex': {'L4E': 0.0983, 'L4PV': 0.0619, 'L6E': 0.0512, 'L6PV': 0.0196},
+}
+
+# IFB neuron: leak, T-type Ca2+ current gated by h (de-inactivates below V_h with tau_h_plus, inactivates above with
+# tau_h_minus), three conductance inputs. s_ct (L6E -> thalamus) is kept apart so ct_gain can cut the loop per run.
+eqs_dict['eqs_ifb'] = Equations('''
+    dv/dt = (-g_L*(v - V_L) - g_T*h*int(v >= V_h)*(v - V_T) - I_syn + I_inj)/C_m : volt (unless refractory)
+    dh/dt = int(v >= V_h)*(-h/tau_h_minus) + int(v < V_h)*(1 - h)/tau_h_plus : 1
+    I_syn = nS*(s_e*(v - E_e) + ct_gain*s_ct*(v - E_e) + s_i*(v - E_i)) : amp
+    ds_e/dt = -s_e/tau_e : 1
+    ds_ct/dt = -s_ct/tau_e : 1
+    ds_i/dt = -s_i/tau_i : 1
+    g_T : siemens (shared)
+    ct_gain : 1 (shared)
+    V_h : volt (shared, constant)
+    I_inj : amp
+''')

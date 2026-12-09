@@ -32,3 +32,28 @@ sweep: # Perturbation matrices (perturbation_matrix.py); it sets t_sim = warmup 
   amp_pops: null # Populations whose input `amps` replaces (S13: [L4E,L4PV] in FF_FB); null = all of the state's
   pert_pops: null # Populations to perturb, one run each; null = all. [L1VIP] with pert_amps [0] = baseline rates only
   pert_amps: null # pA, perturbation amplitudes to sweep (S14: [-40,-30,-20,-10,10,20,30,40]); null = pert_amp (30)
+
+thalamus: # Thalamic module (plans/thalamic_alpha_design.md): retina -> TC <-> TRN. Off = the column alone, unchanged
+  enabled: false
+  # Compiled in (changing them rebuilds): Brian2 fills the spike queues before it applies run_args
+  tc_delay: 2 # ms, TC -> cortex
+  ct_delay: 10 # ms, L6E -> TC and TRN
+  # Run time (no rebuild)
+  w_trn: 67 # nS, TRN -> TC and TRN -> TRN quantum (Destexhe 2009)
+  w_ct: 6 # nS, L6E -> thalamus quantum (Destexhe 2009)
+  w_ret: 6 # nS, retina -> TC quantum (E2: kept at Destexhe's excitatory quantum)
+  tc_strength: {L4E: 4.0, L4PV: 4.0, L6E: 4.0, L6PV: 4.0} # TC -> cortex strengths in Eq. 11 (AMPA only); E3: L4E at FF rate
+  g_T: 40 # nS, T-type Ca2+ conductance of TC and TRN; 0 = plain integrate-and-fire cells (arm A)
+  ct_gain: 1 # Scales every L6E -> thalamus input; 0 cuts the loop
+  r_base: 30 # Hz, retinal rate per TC cell from t = 0 (E2: arm B 30, arm A (g_T 0) 70)
+  r_state: 0 # Hz, added to the retinal rate from input.t_state; thalamic FF (E3): arm B 100, arm A 200
+
+thal_sweep: # thal_sweep.py: one build, one run per combination of these lists of thalamus.* run-time values
+  g_T: null # null = the thalamus block's value, not swept
+  ct_gain: null
+  r_base: null
+  r_state: null
+  w_trn: null
+  w_ret: null
+  w_ct: null
+  tc_strength: null # A list of {L4E: .., L4PV: .., L6E: .., L6PV: ..}

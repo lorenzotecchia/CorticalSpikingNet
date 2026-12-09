@@ -70,7 +70,7 @@ becomes a factor on the weights `w` (`network_main.py:188`), never on `p` (CLAUD
 | Control: PV synapse speed | a_PV: 220 → 100 s⁻¹ (τ 4.5 → 10 ms) | — | **skip**: GABA τ is shared by all inhibitory sources in the column; a per-source τ needs new synapse equations |
 | Control: SST dysfunction | C_SST→P1 (C₅): 33.75 → 5 | ×0.148 | `strength[E][SST]` in L5, L6 |
 | Control: more excitation | A_exc: 3.25 → 6 mV | ×1.85 | every weight with E as source (**check** for runaway; also try ×1.3) |
-| **hp-τ: pyramidal loss (late)** | φ₀ of P1, P2: 2.5 → 0 Hz | fraction lost 0 → 1 | silence a fraction of E cells (§5 step 3); stop at ≤ 50% lost, since a column with no E cells is meaningless |
+| **hp-τ: pyramidal loss (late)** | φ₀ of P1, P2, "the half of the maximum firing rate": 2.5 → 0 Hz, "hypoactivity due to synapse loss and cell death" (Table 2, p8) | fraction lost = 1 − φ₀/2.5, 0 → 1 (§4) | **main:** silence that fraction of the cells of `L23E` (P2), `L5E` and `L6E` (P1), §5 step 3. `L4E` (SS) is spared, as in the LaNMM. **Control:** synapse loss, i.e. scale every outgoing weight of those three populations by 1 − loss (a lesion rule on the tau schedule). The run reaches stage 10 (all P cells lost, as φ₀ = 0 in the paper), but the "AD" readouts use stage 9 (65% lost; Fig 8's AD panel sits at x ≈ 9.1, 68%) (§11) |
 | New, from Papanikolaou | (not in LaNMM) | ×0.5, ×0.25 | `strength[PV][E]` in L5, L6: excitation **onto** PV |
 
 ### 3.3 Which PV cells
@@ -92,8 +92,28 @@ starting at x = 2. Damage d(x) is its normalised cumulative sum (p11). Computed 
 | PV→E factor 1 − 0.745·d | 1 | 0.99 | 0.93 | 0.81 | 0.63 | 0.44 | 0.32 | 0.27 | 0.255 |
 | C_PV→P2 equivalent | 550 | 542 | 514 | 447 | 344 | 242 | 176 | 148 | 140 |
 
-**Tau** (read off Fig 3b, approximate; the text gives no formula): zero up to x ≈ 6, then rising to its maximum at x = 10.
-Use τ(x) = 0 for x ≤ 6 and τ(x) = ((x − 6)/4)² up to 1, and lose a fraction 0.5·τ(x) of E cells.
+**Tau** (updated 2026-12-09). The text gives no formula, only "a sigmoid function peaking later in disease progression
+compared to Aβ accumulation" (p8), and Fig 3b shows hp-τ damage flat up to x ≈ 6, then rising to its maximum at x = 10.
+Fig 8 prints the parameter values of its stage panels. The C_PV→P2 values give each panel's x through the Aβ curve,
+and the φ₀ values give the hp-τ damage there:
+
+| Fig 8 panel | C_PV→P2 | x (from the Aβ curve) | φ₀ | hp-τ damage 1 − φ₀/2.5 |
+|---|---|---|---|---|
+| S1 | 540.32 | 3.11 | 2.50 | 0 |
+| S2 | 437.90 | 5.10 | 2.50 | 0 |
+| MCI | 234.27 | 7.09 | 2.23 | 0.108 |
+| AD | 146.69 | 9.08 | 0.81 | 0.676 |
+
+Damage curve: the same recipe as Aβ (normalised cumulative sum of a Gaussian, counted from a start stage) with start
+x = 6 (Fig 3b), mean 9.15 and SD 1.6. The mean and SD are fitted to the MCI and AD points, which they match within
+0.003. Two parameters and two points make this an interpolation, not a validation; the shape also matches Fig 3b by eye.
+
+| x | 0–6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|
+| hp-τ damage = fraction of P cells lost | 0 | 0.10 | 0.31 | 0.65 | 1 |
+| φ₀ equivalent (Hz) | 2.5 | 2.26 | 1.72 | 0.88 | 0 |
+
+Aβ and hp-τ share the stage x: one `lesion.stage` drives both.
 
 **Runs:** stages {0, 4, 5, 6, 7, 8, 10} are enough to cover the curve. Stages 0–3 are identical to healthy.
 
@@ -126,6 +146,10 @@ Each step ends in a check. Steps 1–3 are code; steps 4–5 are readouts.
    passed in `run_args` like `I_state`. Set `v_th` very high (e.g. +100 mV) for the lost cells. Pick them at random
    with a fixed seed, **not** the first cells, because the first cells are the ones that get the state input
    (`network_main.py:103`). Silent cells still count in population rates as 0 Hz, the spiking analogue of a lower φ₀.
+   The selection is **nested**: one fixed random order of each population's cells, and stage x loses the first
+   round(loss(x)·N) cells of it, so every cell lost at stage 7 is also lost at stage 8, as in a progressing disease.
+   Populations: `L23E`, `L5E`, `L6E` (§3.2). +100 mV is out of reach: excitatory reversal potentials are 0 mV, and
+   150 pA state input lifts L2/3 E only to about −28 mV.
    - *Check:* the lost cells have 0 spikes, and the population rate drops by about the lost fraction at first.
 4. **Readouts that already exist** (`plots.py`): `rate_bars`/`rate_boxplot` (rates per population, per-cell spread),
    `cv_bars` (irregularity), `power_spectrum` (E population rates, 1 ms bins), `marked_counts` (marked changes vs input
@@ -202,4 +226,42 @@ Mac. E5 is about 1400 runs, roughly 1.5 h on 8 workers plus one rebuild per stag
   also changes inhibition in L2/3 and L4. Strongest E→PV: L6E→L6PV (3.8), L5E→L6PV (2.5).
 - [ ] First result: stage 10 of version A changes spont rates very little (L23E 0.30 → 0.36 Hz). L2/3 E is nearly silent
   in spont, so check FF before concluding anything.
-- [ ] Sanchez-Todo tau curve: the published text (item 9HZ6EYTW) also gives no formula, only "a sigmoid … peaking later". Check its Fig 3b, or Appendix S1 online.
+- [x] Sanchez-Todo tau curve: no formula in the text; derived from Fig 8's printed stage values and Fig 3b (§4,
+  2026-12-09). Appendix S1 online not checked; if it gives a formula, it replaces the fit.
+## 11. The full replication: Aβ, hp-τ and the thalamic alpha loop (added 2026-12-09)
+
+**Sanchez-Todo's method, applied to the spiking column.** Each pathology maps to one interpretable parameter, which
+moves from healthy to damaged along that protein's damage curve over stages S0 → AD. One simulation per stage. Then
+each mechanism, alone and combined, is scored against the AD trajectory of four biomarkers (their Fig 9, p13):
+
+| Biomarker | AD trajectory (Sanchez-Todo pp. 9, 12) | Spiking-column readout |
+|---|---|---|
+| α peak frequency | decreases (slowing) | frequency of the 2–15 Hz synchrony peak of `L4E`/`L6E`/`TC` (thalamic module, `plans/thalamic_alpha_design.md`) |
+| α power | rises, then collapses | power of that peak |
+| γ power | rises, then collapses | 30–60 Hz rate power of `L23E` (P2 = PING circuit) |
+| Firing rate | rises, then falls | mean rate of `L23E`, `L5E`, `L6E` (P1 and P2) |
+
+| Mechanism | Parameter | Schedule | Their result (Fig 9) |
+|---|---|---|---|
+| Aβ: PV dysfunction | PV→E weights, version from E1 (§3.3) | Aβ (§4) | α peak ✓, α power ✓, γ power ✓, firing rate ✗ (keeps rising) |
+| hp-τ: pyramidal loss | lost fraction of `L23E`, `L5E`, `L6E` (§3.2) | hp-τ (§4) | α ✗ ✗, γ ✓, firing rate ✓ |
+| Aβ + hp-τ | both | both | ✓ ✓ ✓ ✓ |
+| Control: hp-τ as synapse loss | outgoing weights of `L23E`, `L5E`, `L6E` | hp-τ | not in the paper |
+
+**What the thalamic loop adds, as predictions to state before running:**
+- `L6E` is the corticothalamic source. Aβ raises E rates (E1), so it should raise the loop's drive and the α power.
+  hp-τ removes `L6E` cells, so it should cut that drive and collapse the α power. Together they should give the
+  biphasic α power of the combined model through a different route than the paper's.
+- In the RRW arm the frequency is set by the loop delay, and the intrathalamic loop changes mainly amplitude
+  (thalamic design C15), so **little α slowing** is expected there. Slowing would then have to come from the bursting
+  arm. Either outcome is reportable: in Sanchez-Todo, slowing comes from the intracortical Jansen–Rit loop, which this
+  column does not have (§6 E6).
+- Scoring uses stage 9 as "AD" (65% of P cells lost; Fig 8's AD panel is at x ≈ 9.1, 68%). Stage 10 has no P cells left.
+
+**Caveats for the report.**
+- Sanchez-Todo's α is intracortical (Jansen–Rit, deep layers); ours is thalamo-cortical.
+- Their biomarkers come from a dipole model; ours from population-rate synchrony spectra.
+- The γ biomarker needs a column that has γ. At G = 5 the column has none (G sweep, `runs/g_sweep`: FF gamma from
+  G ≈ 11). Which G is the γ baseline is still an open decision.
+- Soluble tau can also cause early hyperexcitability (Sanchez-Todo p13); like the paper, this model has only
+  late-stage hypoactivity.
