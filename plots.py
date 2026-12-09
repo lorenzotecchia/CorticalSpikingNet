@@ -479,6 +479,9 @@ def g_sweep(exp_dir, warmup):
     for run_dir in sorted(glob.glob(os.path.join(exp_dir, 'run_*'))):
         with open(os.path.join(run_dir, 'config.yaml')) as f:
             cfg = yaml.safe_load(f)
+        if not all(os.path.exists(os.path.join(run_dir, 'spike_times', f'{p}.csv')) for p in POPS):
+            print(f'skipping {run_dir}: no spike data (still running, or the run failed)')
+            continue
         spikes = load_spikes(run_dir)
         g, state = cfg['global_g'], cfg['input']['state']
         rates = neuron_rates(spikes, warmup, cfg['t_sim'])
