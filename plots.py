@@ -188,6 +188,34 @@ def rate_psd(spikes, pop, t0, t1):
     return welch(rate - rate.mean(), fs=1000, nperseg=min(1024, len(rate)))
 
 
+def sync_spectrum(spikes, pop, t0, t1):
+    """ Population-rate PSD divided by the PSD the same cells would give if they fired independently (mean single-cell
+    PSD / N). About 1 at every frequency for independent cells, even regular ones; above 1 where the cells oscillate
+    together. Returns f (Hz), ratio """
+    n, bins = SIZES[pop], np.arange(t0, t1 + 1, 1.0)
+    trains = np.zeros((n, len(bins) - 1))
+    for i, t in spikes[pop].items():
+        trains[i] = np.histogram(t, bins)[0] * 1000. # Hz; neurons without spikes stay 0
+    f, p_cells = welch(trains - trains.mean(1, keepdims=True), fs=1000, nperseg=min(1024, trains.shape[1]), axis=-1)
+    _, p_pop = rate_psd(spikes, pop, t0, t1)
+    with np.errstate(invalid='ignore', divide='ignore'): # A silent population gives 0/0
+        return f, p_pop / (p_cells.mean(0) / n)
+
+
+def sync_peak(f, sync):
+    """ Gamma detector of --gsweep on a sync_spectrum: smooth over 5 bins (~5 Hz; gamma bumps are wider, bin noise is
+    not), take the peak in 15-100 Hz (gamma in this column spans 15-60 Hz: Moreni, Zou et al. 2025, Fig 5B).
+    Returns peak, its frequency, contrast = peak / median in the band, and gamma = peak > 2 and contrast > 2.
+    Calibrated on 9 s windows (tests/test_sync.py): independent cells reach ~1.5 and ~1.5, shared broadband input
+    (synchronous but no rhythm) ~5 and ~1.5, a weak 40 Hz rhythm (15% modulation) ~7 and ~7. """
+    if not np.isfinite(sync).all(): # Silent population
+        return np.nan, np.nan, np.nan, False
+    s, band = np.convolve(sync, np.ones(5) / 5, 'same'), (f >= 15) & (f <= 100)
+    j = np.argmax(s[band])
+    peak, contrast = s[band][j], s[band][j] / np.median(s[band])
+    return peak, f[band][j], contrast, bool(peak > 2 and contrast > 2)
+
+
 def power_spectrum(spikes, t0, t1, out_dir):
     """ Power spectrum of each layer's excitatory population rate, 1 ms bins (S5 Fig) """
     fig, ax = plt.subplots(figsize=(5, 3.5))
@@ -442,8 +470,11 @@ def lesion_vs_drive(healthy_dir, lesion_dir, threshold=20):
 
 def g_sweep(exp_dir, warmup):
     """ Gamma control (experiments/g_sweep.sh): rate spectra of E and PV in every layer for each global coupling G.
-    Saves gsweep_psd.csv, gsweep_peaks.csv and gsweep_<state>.png in exp_dir; returns the peaks table.
-    Peak = largest power in 20-100 Hz; ratio = peak power / median power in 20-100 Hz (about 1 when there is no bump). """
+    Saves gsweep_psd.csv, gsweep_peaks.csv, gsweep_<state>.png and gsweep_sync.png in exp_dir; returns the peaks table.
+    Band 15-100 Hz (gamma in this column spans 15-60 Hz with FF input: Moreni, Zou et al. 2025, Fig 5B).
+    Peak = largest power in the band; ratio = peak power / median power in the band (about 1 when there is no bump).
+    sync, sync_f, contrast, gamma: from sync_peak. Regular but independent firing (the FF-driven L4 E cells) raises
+    `ratio` but not `sync`; shared broadband input raises `sync` but not `contrast`. """
     psd, peaks = [], []
     for run_dir in sorted(glob.glob(os.path.join(exp_dir, 'run_*'))):
         with open(os.path.join(run_dir, 'config.yaml')) as f:
@@ -453,12 +484,15 @@ def g_sweep(exp_dir, warmup):
         rates = neuron_rates(spikes, warmup, cfg['t_sim'])
         for pop in [lay + kind for kind in ['E', 'PV'] for lay in ['L23', 'L4', 'L5', 'L6']]:
             f, p = rate_psd(spikes, pop, warmup, cfg['t_sim'])
-            psd.append(pd.DataFrame(dict(G=g, state=state, pop=pop, f=f, power=p)))
-            band, gamma = (f >= 20) & (f <= 100), (f >= 30) & (f <= 60)
+            _, sync = sync_spectrum(spikes, pop, warmup, cfg['t_sim'])
+            psd.append(pd.DataFrame(dict(G=g, state=state, pop=pop, f=f, power=p, sync=sync)))
+            band, gamma = (f >= 15) & (f <= 100), (f >= 30) & (f <= 60)
             i = np.argmax(p[band])
+            peak, peak_f, contrast, found = sync_peak(f, sync)
             peaks.append(dict(G=g, state=state, pop=pop, rate=rates[pop].mean(),
                               peak_f=f[band][i], ratio=p[band][i] / np.median(p[band]),
-                              gamma_power=p[gamma].sum() * (f[1] - f[0])))
+                              gamma_power=p[gamma].sum() * (f[1] - f[0]), sync=peak, sync_f=peak_f,
+                              contrast=contrast, gamma=found))
     psd, peaks = pd.concat(psd), pd.DataFrame(peaks).sort_values(['state', 'pop', 'G'])
     psd.to_csv(os.path.join(exp_dir, 'gsweep_psd.csv'), index=False)
     peaks.to_csv(os.path.join(exp_dir, 'gsweep_peaks.csv'), index=False)
@@ -482,12 +516,41 @@ def g_sweep(exp_dir, warmup):
         fig.suptitle(f'{state} state: population-rate spectra vs global coupling G')
         fig.tight_layout()
         save(fig, exp_dir, f'gsweep_{state}.png')
+    fig, axes = plt.subplots(2, 4, figsize=(11, 5), sharex=True) # Gamma detector vs G: where it leaves 1, gamma starts
+    for row, kind in enumerate(['E', 'PV']):
+        for col, lay in enumerate(['L23', 'L4', 'L5', 'L6']):
+            ax = axes[row, col]
+            for state, d in peaks[peaks['pop'] == lay + kind].groupby('state'):
+                d = d.groupby('G').mean(numeric_only=True).reset_index() # Mean over seeds, if a G was run twice
+                ax.plot(d.G, d.sync, 'o-', ms=3, label=state)
+            ax.axhline(1, color=MUTED, lw=0.8, ls='--')
+            ax.set_title(label(lay + kind), fontsize=8)
+            ax.grid(color=GRID, lw=0.6)
+    for ax in axes[-1]:
+        ax.set_xlabel('Global coupling G')
+    for ax in axes[:, 0]:
+        ax.set_ylabel('Synchrony peak, 15-100 Hz')
+    axes[0, -1].legend(frameon=False, fontsize=7)
+    fig.suptitle('Gamma detector: population vs independent-cell power (1 = no synchrony)')
+    fig.tight_layout()
+    save(fig, exp_dir, 'gsweep_sync.png')
     return peaks
 
 
 def main():
     if sys.argv[1] == '--gsweep': # python plots.py --gsweep <experiment dir, e.g. runs/G_sweep> [warmup_ms]
-        return print(g_sweep(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1000.).to_string(index=False))
+        peaks = g_sweep(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 1000.)
+        print(peaks.to_string(index=False))
+        for state, d in peaks.groupby('state'): # Where to refine: between the last G without gamma and the first with it
+            hit = d[d.gamma] # sync_peak is calibrated on 9 s windows (10 s runs); shorter runs are noisier
+            if not len(hit):
+                print(f'{state}: no gamma up to G = {d.G.max():g}; probe higher G')
+                continue
+            first, lower = hit.G.min(), d.G[d.G < hit.G.min()]
+            pops = ', '.join(sorted(set(hit[hit.G == first]['pop'])))
+            print(f'{state}: gamma from G = {first:g} in {pops}; ' +
+                  (f'refine G in ({lower.max():g}, {first:g})' if len(lower) else 'already at the lowest G run: probe lower G'))
+        return
     if sys.argv[1] == '--lesion': # python plots.py --lesion <healthy sweep run> <lesioned sweep run>
         return print(lesion_vs_drive(sys.argv[2], sys.argv[3]).to_string(index=False))
     if sys.argv[1] == '--seeds': # python plots.py --seeds <experiment dir, e.g. runs/lesion_vs_drive>
