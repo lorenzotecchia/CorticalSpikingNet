@@ -157,6 +157,59 @@ K = mean number of inputs per target cell. For connections into the thalamus the
 For TC → cortex the weight follows the column's Eq. 11 (`w = G·strength/(N_source·p)`), so these synapses behave
 like every other input of the column.
 
+![Thalamic loop: cells and connections](thalamic_loop.png)
+
+Red = excitatory, blue with a dot = inhibitory, dashed = long-range with a delay (arm A: d_TC = d_CT = 40 ms, so
+t₀ = 80 ms; arm B: d_TC = 2 ms, d_CT 2–40 ms). The column's other populations and their connections are unchanged and
+not drawn.
+
+<details><summary>Diagram source (Mermaid, ELK layout)</summary>
+
+```mermaid
+---
+config:
+  layout: elk
+  flowchart:
+    wrappingWidth: 360
+---
+flowchart LR
+  RET["<b>Retina</b><br/>one Poisson source per TC cell<br/>rate r_base + r_state"]
+  subgraph THAL["Thalamus, LGN-like: 500 IFB cells"]
+    direction TB
+    TC["<b>TC relay</b> · 250 cells · V_h = −70 mV<br/>T-current off at rest:<br/>rebound burst after inhibition"]
+    TRN["<b>TRN reticular</b> · 250 cells · V_h = −60 mV<br/>T-current ready at rest:<br/>bursts when depolarised"]
+  end
+  subgraph CTX["Moreni column: 17 populations, unchanged"]
+    direction TB
+    L4E["<b>L4 E</b>"]
+    L4PV["<b>L4 PV</b>"]
+    L6E["<b>L6 E</b><br/>all act as corticothalamic cells"]
+    L6PV["<b>L6 PV</b>"]
+  end
+  RET -->|"1 : 1 · 6 nS"| TC
+  TC -->|"p 0.008 · 6 nS"| TRN
+  TRN --o|"p 0.032 · 40 / 67 / 100 nS"| TC
+  TRN --o|"p 0.032 · 40 / 67 / 100 nS"| TRN
+  TC -.->|"d_TC · p 0.098"| L4E
+  TC -.->|"d_TC · p 0.062"| L4PV
+  TC -.->|"d_TC · p 0.051"| L6E
+  TC -.->|"d_TC · p 0.020"| L6PV
+  L6E -.->|"d_CT · p 0.02 · 6 nS × ct_gain"| TC
+  L6E -.->|"d_CT · p 0.02 · 6 nS × ct_gain"| TRN
+  L4E <-.->|"column's own connections"| L6E
+  classDef exc fill:#fbe9e7,stroke:#b23a2e,color:#1a1a1a
+  classDef inh fill:#e8eefb,stroke:#2b59b5,color:#1a1a1a
+  classDef inp fill:#f2f2f2,stroke:#777,color:#1a1a1a
+  class TC,L4E,L6E exc
+  class TRN,L4PV,L6PV inh
+  class RET inp
+  linkStyle 2,3 stroke:#2b59b5,stroke-width:2px
+  linkStyle 4,5,6,7,8,9 stroke:#b23a2e,stroke-width:2px
+  linkStyle 10 stroke:#999999
+```
+
+</details>
+
 | Connection | p | K | Receptor | Starting weight | Delay | Source |
 |---|---|---|---|---|---|---|
 | retina → TC | one-to-one Poisson | 1 | s_e | **[call]** calibrated (E2) | — | **[call]**; Smith & Sherman drive their IFB cell with Poisson EPSPs (C3) |
@@ -350,3 +403,124 @@ Rough cost: E4 is 15 builds (~2 min each) and about 250 runs of 11 s; on the Mac
   thesis, Univ. São Paulo. https://doi.org/10.11606/t.59.2021.tde-06122021-160402 [3H4KBDFB]
 - Halgren M. et al. 2019. The generation and propagation of the human alpha rhythm. *PNAS*.
 - Sherman S.M., Guillery R.W. *Exploring the Thalamus* (2001) / *Functional Connections of Cortical Areas* (2013).
+
+## 12. Results (E4, E5; 2026-12-10)
+
+Data: `runs/alpha_snellius/` (Snellius, `snellius/alpha_loop.sbatch`), scored from `alpha_peaks.csv`
+(`plots.py --alpha`, 1 s warmup, spectra on the last 10 s, one seed). 315 of the 405 planned runs: arm A at delays
+(2, 20) and (2, 40) did not run, as those two array tasks ended before reaching arm A. So arm B's g_T = 0 control is
+**missing at CT delays 20 and 40 ms**. Rerun: `sbatch --array=4,5 --time=02:00:00 --export=ALL,ARMS=A
+snellius/alpha_loop.sbatch`.
+
+**Scoring.** A run has a rhythm when `found` holds (smoothed sync peak > 2, contrast > 2) for TC and for L4E or L6E,
+with the peak inside the band. Peaks on the first or last bin of 2–15 Hz (2.4 and 14.6 Hz) are power rising out of the
+band and do not count. A setting (arm, delays, w_trn, r_base, ct_gain) passes when it has a rhythm in spont and:
+
+1. **loop cut:** no rhythm at `ct_gain` 0, same drive;
+2. **arm A:** no rhythm with both delays at 2 ms (same w_trn, drive, ct_gain). **Arm B:** no rhythm with g_T = 0. The
+   control is arm A's run at the same delays, w_trn and ct_gain, at the matched drive: r_base 70 for arm B's 30, and
+   35 for 15. These are the rates calibrated to give each arm its TC rate (§5.4);
+3. **eyes-open:** weaker (no rhythm, or a lower peak in TC and in the cortex) with `ct_gain` 0.5, and in thalamic FF.
+   §1 asks arm A for the first and arm B for the second; E5 asks every arm for both. The tables give both.
+
+**Loop cut.** None of the 63 runs at `ct_gain` 0 has a rhythm. With the loop cut, the thalamus does not oscillate on
+its own (as in E2). The cut removes only L6 → thalamus: TC still drives the cortex (arm B: TC up to 25 Hz, L4E up
+to 13 Hz).
+
+**Arm A (g_T 0, RRW delays).** The rhythm is at 12.2–13.2 Hz with t₀ = 80 ms (40 + 40) and at 11.7–12.7 Hz with
+85 ms (42.5 + 42.5). It is in TC, TRN, L4E and L6E, in 7 of the 8 closed-loop spont settings of each build. The period
+is about the loop delay itself (1/t₀ = 12.5 and 11.8 Hz), above RRW's 9.5 Hz. RRW's synaptodendritic filter adds lag
+to t₀; here the synapses are fast (τ 5 ms), so the period stays close to t₀ (C15). Controls:
+
+- **Passes** at half drive (r_base 35) with `ct_gain` 2, at both delays, and with `ct_gain` 4 at 85 ms. At 80 ms,
+  `ct_gain` 4 passes §1 but not the FF test.
+- **Fails** at half drive with `ct_gain` 1: the 12 Hz peak disappears at 2 ms, but a 6.3 Hz rhythm takes its place.
+- **Fails** at full drive (r_base 70): `ct_gain` 0.5 gives a *stronger* peak than 1–4 (TC sync 93 vs 4–14), the
+  opposite of RRW's alpha blocking. So alpha blocking by CT gain holds at half drive only.
+
+**Arm A at 2 ms (the short-delay control) has its own slow rhythm.** It appears at 5.9–12.2 Hz in 2–3 of the 8 settings
+of each w_trn (mostly `ct_gain` 1 at half drive and 0.5 at full drive), and at 4.9–8.3 Hz at delays (2, 10). Without a long delay and
+without T-current, the loop still makes a slow rhythm at moderate gain. Its mechanism is not identified.
+
+**Arm B (g_T 40, d_TC 2 ms).** No rhythm at d_CT 2 ms. At longer CT delays the frequency falls as the delay grows:
+
+| d_CT | Frequency | w_trn with a rhythm |
+|---|---|---|
+| 10 ms | 8.8–9.8 Hz | 40 only |
+| 20 ms | 6.3–8.3 Hz | 40, 67 |
+| 40 ms | 3.4–5.4 Hz | all three |
+
+So the CT delay sets the frequency, and where it could be tested the T-current is needed (g_T = 0 control). The mouse
+3–5 Hz rhythm (C1) appears at d_CT 40 ms, the top of C2's range. All four delays are reported; none was tuned to it.
+Controls at d_CT 10, w_trn 40:
+
+- **Passes every test** at r_base 30, `ct_gain` 1 and at r_base 15, `ct_gain` 2. At r_base 30, `ct_gain` 2 it passes
+  §1 (FF) but not `ct_gain` 0.5.
+- **Fails** at r_base 15, `ct_gain` 1 and at r_base 30, `ct_gain` 0.5: the g_T = 0 control oscillates too.
+
+At d_CT 20 and 40 ms: 21 settings with a rhythm. All pass the loop cut, 20 pass FF, and the g_T = 0 control is
+pending.
+
+**E4c (g_T 40 with 40 + 40 ms).** 12.2–14.2 Hz, as in arm A, and the g_T = 0 control fails in all 6 settings. With
+the long delays the delay loop sets the rhythm, and the T-current adds nothing.
+
+**Eyes-open across settings.** Thalamic FF weakens or removes the rhythm in 54 of the 59 spont settings that have one.
+`ct_gain` 0.5 weakens it in 36 of the 47 settings where it applies (ct_gain > 0.5).
+
+**Strength and rates.** In the passing settings the peaks are moderate: TC sync 3–11, cortex 20–125. In the rate traces
+of two of them, the cortex is irregularly modulated, without population volleys. The largest peaks (cortex sync 200–550) all come from
+settings that fail a control. In the passing settings TC fires ~20 Hz (above E2's 2–10 Hz call) and L4E ~10 Hz,
+against 1.1 Hz when the thalamus is nearly silent (arm A, half drive, loop cut): the closed loop drives the column well above its own spont state.
+
+**Settings that pass** (§1 = the arm's own eyes-open test; E5 = both tests):
+
+| Arm | d_TC + d_CT (ms) | w_trn (nS) | r_base (Hz) | ct_gain | f (Hz) | TC sync | Ctx sync | §1 | E5 |
+|---|---|---|---|---|---|---|---|---|---|
+| A | 40 + 40 | 67 | 35 | 2 | 12.2 | 6.0 | 51 | pass | pass |
+| A | 40 + 40 | 67 | 35 | 4 | 13.2 | 3.3 | 20 | pass | FF fails |
+| A | 42.5 + 42.5 | 67 | 35 | 2 | 11.7 | 5.3 | 52 | pass | pass |
+| A | 42.5 + 42.5 | 67 | 35 | 4 | 12.2 | 7.3 | 87 | pass | pass |
+| B | 2 + 10 | 40 | 30 | 1 | 9.8 | 8.7 | 125 | pass | pass |
+| B | 2 + 10 | 40 | 15 | 2 | 8.8 | 10.6 | 113 | pass | pass |
+| B | 2 + 10 | 40 | 30 | 2 | 8.8 | 8.2 | 96 | pass | ct_gain 0.5 fails |
+| B | 2 + 20, 2 + 40 | 40–100 | 15, 30 | 0.5–4 | 3.4–8.3 | 2–8 | 38–109 | g_T = 0 pending | |
+
+**Working setting for Part C:** arm B, d_TC 2 ms, d_CT 10 ms, w_trn 40 nS, r_base 30 Hz, `ct_gain` 1. This is the
+calibrated drive and the nominal gain. It gives 9.8 Hz and passes every control, including both eyes-open tests.
+Caveats:
+
+- one seed;
+- w_trn 40 nS is the only TRN quantum that oscillates at d_CT 10, at the lower limit of C6;
+- TC ~20 Hz and L4E ~10 Hz;
+- the frequency is set mostly by d_CT.
+
+If the pending g_T = 0 runs pass, d_CT 40 ms gives a mouse-like 4.9 Hz at the same drive and gain. The fallback is arm
+A at 42.5 + 42.5 ms, r_base 35, `ct_gain` 2 (11.7 Hz).
+
+**Full grid.** Spont: 8 closed-loop settings per row (2 r_base × ct_gain 0.5–4), plus 2 loop-cut runs with no rhythm.
+FF: 5 runs (ct_gain 0–4). Rates are over the closed-loop spont runs.
+
+| Arm | d_TC + d_CT | w_trn | Spont settings with a rhythm | f (Hz) | FF with a rhythm | TC (Hz) | L4E (Hz) |
+|---|---|---|---|---|---|---|---|
+| A | 2 + 2 | 40 | 2/8 | 6.3–9.8 | 0/5 | 1–78 | 1–45 |
+| A | 2 + 2 | 67 | 2/8 | 6.3–8.8 | 0/5 | 1–43 | 1–23 |
+| A | 2 + 2 | 100 | 3/8 | 5.9–12.2 | 0/5 | 1–35 | 1–19 |
+| A | 2 + 10 | 40 | 2/8 | 4.9–8.3 | 0/5 | 1–80 | 1–53 |
+| A | 2 + 10 | 67 | 2/8 | 5.4–7.3 | 0/5 | 1–44 | 1–24 |
+| A | 2 + 10 | 100 | 2/8 | 5.9–7.3 | 0/5 | 1–36 | 1–19 |
+| A | 2 + 20, 2 + 40 | all | not run | | | | |
+| A | 40 + 40 | 67 | 7/8 | 12.2–13.2 | 1/5 | 1–43 | 1–34 |
+| A | 42.5 + 42.5 | 67 | 7/8 | 11.7–12.7 | 1/5 | 1–47 | 1–36 |
+| B | 2 + 2 | 40 | 0/8 | | 1/5 | 15–75 | 8–42 |
+| B | 2 + 2 | 67 | 0/8 | | 1/5 | 19–28 | 9–14 |
+| B | 2 + 2 | 100 | 0/8 | | 0/5 | 20–28 | 10–15 |
+| B | 2 + 10 | 40 | 5/8 | 8.8–9.8 | 0/5 | 15–75 | 7–51 |
+| B | 2 + 10 | 67 | 0/8 | | 0/5 | 19–28 | 9–14 |
+| B | 2 + 10 | 100 | 0/8 | | 0/5 | 20–28 | 10–15 |
+| B | 2 + 20 | 40 | 4/8 | 6.3–7.3 | 0/5 | 15–60 | 7–41 |
+| B | 2 + 20 | 67 | 3/8 | 7.3–8.3 | 0/5 | 19–34 | 10–27 |
+| B | 2 + 20 | 100 | 0/8 | | 0/5 | 19–29 | 10–15 |
+| B | 2 + 40 | 40 | 6/8 | 4.4–4.9 | 2/5 | 15–63 | 7–44 |
+| B | 2 + 40 | 67 | 5/8 | 3.9–5.4 | 1/5 | 19–28 | 9–14 |
+| B | 2 + 40 | 100 | 3/8 | 3.4–5.4 | 1/5 | 20–28 | 10–15 |
+| B | 40 + 40 | 67 | 6/8 | 12.2–14.2 | 2/5 | 19–32 | 9–26 |
